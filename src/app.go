@@ -92,16 +92,18 @@ type App struct {
 	cancelOp bool
 	lastDraw time.Time
 
-	rawChan    chan []byte
-	queuedKeys []Key
-	parser     keyParser
-	restore    func() error
-	quit       bool
-	exitDir    string // Q 離開時要 shell 切換到的目錄
-	lastW      int
-	lastH      int
-	promptX    int
-	promptY    int
+	rawChan     chan []byte
+	queuedKeys  []Key
+	droppedKeys int
+	opJustRan   bool // a synchronous operation ran during the current key batch
+	parser      keyParser
+	restore     func() error
+	quit        bool
+	exitDir     string // Q 離開時要 shell 切換到的目錄
+	lastW       int
+	lastH       int
+	promptX     int
+	promptY     int
 }
 
 func NewApp(cfg Config, configPath, start string, color bool, cwdFile string) *App {
@@ -164,12 +166,7 @@ func (a *App) Run() error {
 				a.quit = true
 				break
 			}
-			for _, key := range a.parser.feed(chunk) {
-				a.handleKey(key)
-				if a.quit {
-					break
-				}
-			}
+			a.processKeyBatch(a.parser.feed(chunk))
 			for len(a.queuedKeys) > 0 && !a.quit {
 				key := a.queuedKeys[0]
 				a.queuedKeys = a.queuedKeys[1:]
@@ -178,9 +175,7 @@ func (a *App) Run() error {
 			dirty = true
 		case <-ticker.C:
 			if !a.parser.pendingAt.IsZero() && time.Since(a.parser.pendingAt) > 40*time.Millisecond {
-				for _, key := range a.parser.flushEscape() {
-					a.handleKey(key)
-				}
+				a.processKeyBatch(a.parser.flushEscape())
 				dirty = true
 			}
 			if w, h, err := terminalSize(); err == nil && (w != a.lastW || h != a.lastH) {
@@ -200,6 +195,30 @@ func (a *App) Run() error {
 		_ = os.WriteFile(a.cwdFile, []byte(finalDir+"\n"), 0o600)
 	}
 	return nil
+}
+
+// processKeyBatch handles one batch of already-parsed keys. If a key in
+// the batch triggers a synchronous file operation, the remaining keys in
+// the same batch were pressed before the user saw the result, so only
+// navigation keys are still honored; anything that could trigger another
+// action is dropped and counted, same as keys pressed during the
+// operation itself (see pollCancel).
+func (a *App) processKeyBatch(keys []Key) {
+	a.opJustRan = false
+	droppedBefore := a.droppedKeys
+	for _, key := range keys {
+		if a.quit {
+			break
+		}
+		if a.opJustRan && !isNavigationKey(key) {
+			a.droppedKeys++
+			continue
+		}
+		a.handleKey(key)
+	}
+	if a.droppedKeys > droppedBefore && a.message != "" {
+		a.message += a.droppedKeysNote()
+	}
 }
 
 func (a *App) enterScreen() {

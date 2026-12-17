@@ -104,6 +104,7 @@ func (a *App) runSearch(query string) {
 	if strings.TrimSpace(query) == "" {
 		return
 	}
+	a.opJustRan = true
 	a.cancelOp = false
 	a.progress = &Progress{Label: "搜尋", Current: a.cwd}
 	a.draw()
@@ -112,7 +113,7 @@ func (a *App) runSearch(query string) {
 	})
 	a.progress = nil
 	if err != nil {
-		a.setMessage("搜尋失敗："+err.Error(), true)
+		a.setMessage("搜尋失敗："+err.Error()+a.droppedKeysNote(), true)
 		return
 	}
 	a.searching = true
@@ -126,12 +127,31 @@ func (a *App) runSearch(query string) {
 	if truncated {
 		msg += "（已達 5000 筆上限）"
 	}
-	a.setMessage(msg, false)
+	a.setMessage(msg+a.droppedKeysNote(), false)
+}
+
+// isNavigationKey reports whether key only moves the cursor or view.
+// During a synchronous operation only these keys are queued for afterwards;
+// anything that could trigger an action (Delete, F-keys, runes, Enter…)
+// is dropped so a stray keypress cannot fire a file operation later.
+// Left/Right are not kept: they leave and enter directories, which
+// changes context rather than just moving the cursor.
+func isNavigationKey(key Key) bool {
+	if key.Alt || key.Ctrl {
+		return false
+	}
+	switch key.Type {
+	case KeyUp, KeyDown, KeyHome, KeyEnd, KeyPageUp, KeyPageDown:
+		return true
+	}
+	return false
 }
 
 // pollCancel drains pending input during a synchronous operation. Esc cancels;
-// other keys are queued and processed after the operation finishes.
+// navigation keys are queued and processed after the operation finishes,
+// other keys are dropped and counted for the completion message.
 func (a *App) pollCancel() bool {
+	a.opJustRan = true
 	for {
 		select {
 		case chunk := <-a.rawChan:
@@ -140,16 +160,30 @@ func (a *App) pollCancel() bool {
 				return true
 			}
 			for _, key := range a.parser.feed(chunk) {
-				if key.Type == KeyEscape {
+				switch {
+				case key.Type == KeyEscape:
 					a.cancelOp = true
-				} else {
+				case isNavigationKey(key):
 					a.queuedKeys = append(a.queuedKeys, key)
+				default:
+					a.droppedKeys++
 				}
 			}
 		default:
 			return a.cancelOp
 		}
 	}
+}
+
+// droppedKeysNote returns a suffix for the completion message when keys
+// were dropped during the operation, and resets the counter.
+func (a *App) droppedKeysNote() string {
+	if a.droppedKeys == 0 {
+		return ""
+	}
+	note := fmt.Sprintf("（操作期間忽略 %d 個按鍵）", a.droppedKeys)
+	a.droppedKeys = 0
+	return note
 }
 
 func (a *App) reportProgress(p Progress) {
@@ -161,17 +195,37 @@ func (a *App) reportProgress(p Progress) {
 	a.draw()
 }
 
+// splitWarnings separates post-success warnings (backup cleanup and the
+// like) from real failures so a completed operation is not reported as
+// failed just because a leftover backup could not be deleted.
+func splitWarnings(errs []error) (failures, warnings []error) {
+	for _, err := range errs {
+		if isWarningError(err) {
+			warnings = append(warnings, err)
+		} else {
+			failures = append(failures, err)
+		}
+	}
+	return failures, warnings
+}
+
 func (a *App) finishOp(label string, errs []error) {
+	a.opJustRan = true
 	a.progress = nil
 	a.cancelOp = false
 	a.selected = map[string]bool{}
 	a.refresh()
-	if len(errs) == 0 {
-		a.setMessage(label+"完成", false)
+	failures, warnings := splitWarnings(errs)
+	if len(failures) == 0 {
+		msg := label + "完成"
+		if len(warnings) > 0 {
+			msg += "（警告：" + warnings[0].Error() + "）"
+		}
+		a.setMessage(msg+a.droppedKeysNote(), false)
 		return
 	}
-	msg := fmt.Sprintf("%s有 %d 個錯誤：%s", label, len(errs), errs[0].Error())
-	a.setMessage(msg, true)
+	msg := fmt.Sprintf("%s有 %d 個錯誤：%s", label, len(failures), failures[0].Error())
+	a.setMessage(msg+a.droppedKeysNote(), true)
 }
 
 func (a *App) setClipboard(cut bool) {
@@ -251,7 +305,7 @@ func (a *App) startCopyMove(paths []string, destDir string, move bool, onSuccess
 		a.progress = &Progress{Label: label}
 		a.draw()
 		errs := copyOrMove(paths, destDir, move, policy, a.reportProgress, a.pollCancel)
-		if len(errs) == 0 && onSuccess != nil {
+		if failures, _ := splitWarnings(errs); len(failures) == 0 && onSuccess != nil {
 			onSuccess()
 		}
 		a.finishOp(label, errs)
@@ -284,9 +338,17 @@ func (a *App) deleteToTrash() {
 	if len(records) > 0 {
 		a.undo = records
 	}
+	note := a.droppedKeysNote()
 	a.finishOp("刪除", errs)
-	if len(errs) == 0 {
-		a.setMessage(fmt.Sprintf("已移到回收區 %d 個項目，按 u 復原", len(records)), false)
+	failures, warnings := splitWarnings(errs)
+	if len(failures) == 0 {
+		msg := fmt.Sprintf("已移到回收區 %d 個項目，按 u 復原%s", len(records), note)
+		if len(warnings) > 0 {
+			msg += "（警告：" + warnings[0].Error() + "）"
+		}
+		a.setMessage(msg, false)
+	} else if note != "" {
+		a.setMessage(fmt.Sprintf("刪除有 %d 個錯誤：%s%s", len(failures), failures[0].Error(), note), true)
 	}
 }
 
@@ -321,9 +383,14 @@ func (a *App) undoDelete() {
 		a.setMessage("沒有可復原的刪除", true)
 		return
 	}
-	errs := restoreTrash(a.undo)
-	a.undo = nil
+	remaining, errs := restoreTrash(a.undo)
+	a.undo = remaining
 	a.finishOp("復原刪除", errs)
+	failures, _ := splitWarnings(errs)
+	if len(failures) > 0 && len(remaining) > 0 {
+		a.setMessage(fmt.Sprintf("復原刪除有 %d 個錯誤：%s（保留 %d 個項目，可再按 u 重試）",
+			len(failures), failures[0].Error(), len(remaining)), true)
+	}
 }
 
 func (a *App) emptyTrash() {
