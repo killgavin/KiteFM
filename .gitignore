@@ -1,0 +1,7 @@
+/dist/
+*.exe
+kitefm
+kitefm-*
+config.json
+trash/
+*.tmp
