@@ -6,3 +6,5 @@ config.json
 trash/
 *.tmp
 /kitefm.cmd
+/kitefm.ps1
+/kitefm.sh
