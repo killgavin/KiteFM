@@ -19,7 +19,7 @@ kitefm --help
 kitefm --list .   # 非互動列出目錄
 ```
 
-常用操作：方向鍵移動、Enter 開啟、Backspace 回上一層、Tab 切換左側導覽、Ctrl+D 加入常用路徑、`/` 篩選、`F` 遞迴搜尋、Space 多選、y/x/p 複製剪下貼上、`?` 說明、q 離開、Q 離開並切到游標所指目錄。完整快捷鍵見程式內 `?` 或 [docs/SPEC.md](docs/SPEC.md)。
+常用操作：方向鍵移動、Enter 開啟、Backspace 回上一層、Tab 切換左側導覽、Ctrl+D 加入常用路徑、`/` 篩選、`F` 遞迴搜尋、Space 多選、y/x/p 複製剪下貼上、`?` 說明、q 離開、Q 離開並切到游標所指目錄。完整快捷鍵見程式內 `?` 或 [docs/specs/SPEC.md](docs/specs/SPEC.md)。
 
 ## 設定
 
@@ -41,14 +41,17 @@ kitefm --list .   # 非互動列出目錄
 
 需要 Go 1.22 以上，無第三方相依套件：
 
+程式碼在 `src/`，文件在 `docs/`（規格在 `docs/specs/`），wrapper 與建置腳本在 `scripts/`。
+
 ```sh
+cd src
 go test ./...
-go build -o kitefm .
+go build -o ../kitefm .
 # 交叉編譯
-GOOS=windows GOARCH=amd64 go build -o dist/kitefm-windows-amd64.exe .
-GOOS=linux   GOARCH=amd64 go build -o dist/kitefm-linux-amd64 .
-GOOS=linux   GOARCH=arm64 go build -o dist/kitefm-linux-arm64 .
-GOOS=darwin  GOARCH=arm64 go build -o dist/kitefm-darwin-arm64 .
+GOOS=windows GOARCH=amd64 go build -o ../dist/kitefm-windows-amd64.exe .
+GOOS=linux   GOARCH=amd64 go build -o ../dist/kitefm-linux-amd64 .
+GOOS=linux   GOARCH=arm64 go build -o ../dist/kitefm-linux-arm64 .
+GOOS=darwin  GOARCH=arm64 go build -o ../dist/kitefm-darwin-arm64 .
 ```
 
 或執行 `scripts/build.sh`／`scripts/build.ps1`。
@@ -58,4 +61,4 @@ GOOS=darwin  GOARCH=arm64 go build -o dist/kitefm-darwin-arm64 .
 - 只用 Go 標準函式庫，不下載第三方元件；不連網、不蒐集遙測、不自動更新、無外掛。
 - 刪除根目錄、家目錄與設定目錄會被拒絕；永久刪除需確認。
 - 符號連結不跟隨遞迴；檔名中的終端控制字元會轉義顯示。
-- 詳細規格見 [docs/SPEC.md](docs/SPEC.md)。
+- 詳細規格見 [docs/specs/SPEC.md](docs/specs/SPEC.md)。

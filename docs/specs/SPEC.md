@@ -69,7 +69,7 @@ KiteFM 是個人用途的 command line 輕便檔案總管。版面接近 Windows
 
 ## 驗收
 
-- `go test ./...` 通過。
+- 在 `src/` 執行 `go test ./...` 通過。
 - Windows amd64、Linux amd64、Linux arm64、macOS arm64 可交叉編譯。
 - 在虛擬終端機中以鍵盤完成啟動、移動、加入常用路徑、篩選、複製、刪除復原與離開。
 - `--list <path>` 可在非互動環境輸出清單，方便煙霧測試與除錯。

@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- Repo 結構整理：程式碼移入 `src/`、規格移入 `docs/specs/`，建置腳本與 README 路徑同步更新；功能不變。
+
 ## 0.2.0
 
 - 新增 `Q` 熱鍵：離開並讓 shell wrapper 直接切換到游標所指的目錄（資料夾本身、檔案所在目錄、左側常用／磁碟／最近路徑、常用路徑清單游標），把關閉與 Set-Location 合併成一步；未用 wrapper 時離開印出 Set-Location 指令。
