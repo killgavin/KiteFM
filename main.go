@@ -5,9 +5,10 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 )
 
-var version = "0.1.0"
+var version = "0.2.0"
 
 func main() {
 	var (
@@ -22,7 +23,7 @@ func main() {
 		fmt.Fprintf(os.Stderr, "KiteFM %s — command line 檔案總管\n\n", version)
 		fmt.Fprintf(os.Stderr, "用法：kitefm [選項] [起始目錄]\n\n選項：\n")
 		flag.PrintDefaults()
-		fmt.Fprintf(os.Stderr, "\n操作：方向鍵移動、Enter 開啟、Tab 切換、? 說明、q 離開\n")
+		fmt.Fprintf(os.Stderr, "\n操作：方向鍵移動、Enter 開啟、Tab 切換、? 說明、q 離開、Q 離開並切到游標目錄\n")
 	}
 	flag.Parse()
 
@@ -75,6 +76,10 @@ func main() {
 	app := NewApp(cfg, configPath, abs, colorEnabled(*noColor), *cwdFile)
 	if err := app.Run(); err != nil {
 		fatal(err)
+	}
+	if app.exitDir != "" && *cwdFile == "" {
+		// 沒有 wrapper 時子程式無法改變父 shell 目錄，印出指令供貼上執行。
+		fmt.Printf("Set-Location '%s'\n", strings.ReplaceAll(app.exitDir, "'", "''"))
 	}
 }
 

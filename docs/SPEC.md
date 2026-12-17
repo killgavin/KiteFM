@@ -33,7 +33,7 @@ KiteFM 是個人用途的 command line 輕便檔案總管。版面接近 Windows
 - `v` 切換文字預覽；只讀取前 64 KiB，二進位檔不直接傾印。
 - `e` 用 `$VISUAL`／`$EDITOR` 編輯；未設定時 Windows 用 Notepad，Linux／macOS 用 vi。
 - `:` 在目前目錄執行 shell 指令，執行完按 Enter 返回。
-- `?` 顯示快捷鍵說明；`q` 離開。
+- `?` 顯示快捷鍵說明；`q` 離開；`Q` 離開並透過 wrapper 切換 shell 目錄到游標所指目錄（資料夾本身、檔案所在目錄、左側導覽或常用路徑清單游標），未用 wrapper 時印出 Set-Location 指令。
 
 ### 常用路徑
 

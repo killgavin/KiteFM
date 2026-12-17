@@ -160,3 +160,33 @@ func TestProtectedPath(t *testing.T) {
 		t.Fatal("root should be protected")
 	}
 }
+
+func TestCursorDir(t *testing.T) {
+	root := filepath.Join(string(filepath.Separator), "root")
+	sub := filepath.Join(root, "sub")
+	a := &App{cwd: root, focus: focusRight, entries: []Entry{
+		{Name: "sub", Path: sub, IsDir: true},
+		{Name: "a.txt", Path: filepath.Join(sub, "a.txt")},
+	}}
+	if got := a.cursorDir(); got != sub {
+		t.Fatalf("dir cursor: %q", got)
+	}
+	a.cursor = 1
+	if got := a.cursorDir(); got != sub {
+		t.Fatalf("file cursor should give parent: %q", got)
+	}
+	a.focus = focusLeft
+	a.leftItems = []LeftItem{{Label: "常用", Header: true}, {Label: "sub", Path: sub, Kind: "favorite"}}
+	a.leftCursor = 1
+	if got := a.cursorDir(); got != sub {
+		t.Fatalf("left cursor: %q", got)
+	}
+	a.leftCursor = 0
+	if got := a.cursorDir(); got != root {
+		t.Fatalf("header cursor should fall back to cwd: %q", got)
+	}
+	a.quitToCursor()
+	if !a.quit || a.exitDir != root {
+		t.Fatalf("quitToCursor: quit=%v exitDir=%q", a.quit, a.exitDir)
+	}
+}

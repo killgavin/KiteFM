@@ -19,7 +19,7 @@ kitefm --help
 kitefm --list .   # 非互動列出目錄
 ```
 
-常用操作：方向鍵移動、Enter 開啟、Backspace 回上一層、Tab 切換左側導覽、Ctrl+D 加入常用路徑、`/` 篩選、`F` 遞迴搜尋、Space 多選、y/x/p 複製剪下貼上、`?` 說明、q 離開。完整快捷鍵見程式內 `?` 或 [docs/SPEC.md](docs/SPEC.md)。
+常用操作：方向鍵移動、Enter 開啟、Backspace 回上一層、Tab 切換左側導覽、Ctrl+D 加入常用路徑、`/` 篩選、`F` 遞迴搜尋、Space 多選、y/x/p 複製剪下貼上、`?` 說明、q 離開、Q 離開並切到游標所指目錄。完整快捷鍵見程式內 `?` 或 [docs/SPEC.md](docs/SPEC.md)。
 
 ## 設定
 
@@ -31,7 +31,7 @@ kitefm --list .   # 非互動列出目錄
 
 ## 離開後停在瀏覽目錄
 
-子程式不能直接改變父 shell 的目錄，請用 wrapper：
+子程式不能直接改變父 shell 的目錄，請用 wrapper。用 wrapper 啟動後，`q` 離開會停在最後瀏覽的目錄；`Q` 則直接離開並切換到游標所指的目錄（右側資料夾本身、檔案的所在目錄，或左側常用／磁碟／最近路徑），不用先 Enter 進去再離開。若未用 wrapper 直接執行 `kitefm.exe`，按 `Q` 會在離開時印出 `Set-Location '...'` 指令供貼上執行。
 
 - PowerShell／pwsh：把 `scripts/kitefm.ps1` 的內容加入 `$PROFILE`
 - cmd：使用 `scripts/kitefm.cmd`（與執行檔放同一目錄）

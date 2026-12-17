@@ -97,6 +97,7 @@ type App struct {
 	parser     keyParser
 	restore    func() error
 	quit       bool
+	exitDir    string // Q 離開時要 shell 切換到的目錄
 	lastW      int
 	lastH      int
 	promptX    int
@@ -188,10 +189,15 @@ func (a *App) Run() error {
 		}
 	}
 
-	a.cfg.LastPath = a.cwd
+	finalDir := a.cwd
+	if a.exitDir != "" {
+		finalDir = a.exitDir
+		a.cfg.addRecent(finalDir)
+	}
+	a.cfg.LastPath = finalDir
 	a.save()
 	if a.cwdFile != "" {
-		_ = os.WriteFile(a.cwdFile, []byte(a.cwd+"\n"), 0o600)
+		_ = os.WriteFile(a.cwdFile, []byte(finalDir+"\n"), 0o600)
 	}
 	return nil
 }
@@ -470,6 +476,10 @@ func (a *App) handleKey(key Key) {
 		a.handleFavOverlayKey(key)
 		return
 	}
+	if key.Type == KeyRune && key.Rune == 'Q' && !key.Ctrl && !key.Alt {
+		a.quitToCursor()
+		return
+	}
 
 	// Global keys
 	if key.Ctrl {
@@ -584,6 +594,34 @@ func (a *App) jumpFavorite(idx int) {
 	if idx >= 0 && idx < len(a.cfg.Favorites) {
 		a.navigate(a.cfg.Favorites[idx].Path, true)
 	}
+}
+
+// cursorDir 回傳游標所指的目錄：右側資料夾本身、檔案的所在目錄、
+// 左側常用／磁碟／最近路徑；無有效目標時回傳目前目錄。
+func (a *App) cursorDir() string {
+	if a.focus == focusLeft {
+		if a.leftCursor >= 0 && a.leftCursor < len(a.leftItems) {
+			item := a.leftItems[a.leftCursor]
+			if !item.Header && item.Path != "" {
+				return item.Path
+			}
+		}
+		return a.cwd
+	}
+	if e := a.currentEntry(); e != nil {
+		if e.IsDir {
+			return e.Path
+		}
+		return filepath.Dir(e.Path)
+	}
+	return a.cwd
+}
+
+// quitToCursor 離開並要求 shell wrapper 切換到游標所指的目錄，
+// 把「關閉 KiteFM」與「Set-Location 到該資料夾」合併成一個熱鍵。
+func (a *App) quitToCursor() {
+	a.exitDir = a.cursorDir()
+	a.quit = true
 }
 
 func (a *App) handleLeftKey(key Key) {
@@ -885,6 +923,11 @@ func (a *App) handleFavOverlayKey(key Key) {
 			}
 		case 'q', 'b':
 			a.favOverlay = false
+		case 'Q':
+			if a.favCursor >= 0 && a.favCursor < len(a.cfg.Favorites) {
+				a.exitDir = a.cfg.Favorites[a.favCursor].Path
+			}
+			a.quit = true
 		case '1', '2', '3', '4', '5', '6', '7', '8', '9':
 			a.favOverlay = false
 			a.jumpFavorite(int(key.Rune - '1'))

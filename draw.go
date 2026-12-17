@@ -82,7 +82,7 @@ func (a *App) draw() {
 		style = Style{Fg: 203, Bg: 238, Bold: true}
 	}
 	c.Text(0, statusY, w, " "+status, style)
-	hint := " Tab 切換  Enter 開啟  Backspace 上一層  / 篩選  F 搜尋  Ctrl+D 常用  y/x/p 複製剪下貼上  ? 說明  q 離開"
+	hint := " Tab 切換  Enter 開啟  Backspace 上一層  / 篩選  F 搜尋  Ctrl+D 常用  y/x/p 複製剪下貼上  ? 說明  q 離開  Q 切到游標目錄離開"
 	c.Text(0, h-1, w, hint, styleHidden)
 
 	if a.favOverlay {
@@ -527,6 +527,7 @@ var helpLines = []string{
 	"  :                 在目前目錄執行 shell 指令",
 	"",
 	"  ? 說明    q / Ctrl+C 離開",
+	"  Q         離開並讓 shell 切到游標所指目錄（需 wrapper）",
 }
 
 func (a *App) drawHelp(c *Canvas, w, h int) {
