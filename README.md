@@ -31,10 +31,10 @@ kitefm --list .   # 非互動列出目錄
 
 ## 離開後停在瀏覽目錄
 
-子程式不能直接改變父 shell 的目錄，請用 wrapper。用 wrapper 啟動後，`q` 離開會停在最後瀏覽的目錄；`Q` 則直接離開並切換到游標所指的目錄（右側資料夾本身、檔案的所在目錄，或左側常用／磁碟／最近路徑），不用先 Enter 進去再離開。若未用 wrapper 直接執行 `kitefm.exe`，按 `Q` 會在離開時印出 `Set-Location '...'` 指令供貼上執行。
+子程式不能直接改變父 shell 的目錄，請用 wrapper。用 wrapper 啟動後，`q` 離開會停在最後瀏覽的目錄；`Q` 則直接離開並切換到游標所指的目錄（右側資料夾本身、檔案的所在目錄，或左側常用／磁碟／最近路徑），不用先 Enter 進去再離開。若未用 wrapper 直接執行執行檔，按 `Q` 會在離開時印出 `Set-Location '...'` 指令供貼上執行。
 
 - PowerShell／pwsh：把 `scripts/kitefm.ps1` 的內容加入 `$PROFILE`
-- cmd：使用 `scripts/kitefm.cmd`（與執行檔放同一目錄）
+- cmd：把執行檔改名為 `kitefm-bin.exe`，並將 `scripts/kitefm.cmd` 與它放同一目錄（同名時 cmd 會依 PATHEXT 先跑 exe，wrapper 不會被呼叫），之後打 `kitefm` 即走 wrapper
 - bash／zsh：把 `scripts/kitefm.sh` 的內容加入 shell 設定
 
 ## 建置

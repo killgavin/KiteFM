@@ -1,6 +1,6 @@
-# KiteFM PowerShell wrapper：離開後停在最後瀏覽的目錄。
-# 把下面函式加入 $PROFILE，並把 $KiteFmExe 改成執行檔路徑。
-$KiteFmExe = "$HOME\bin\kitefm.exe"
+# KiteFM PowerShell wrapper: on exit, stay in the last browsed directory.
+# Add the function below to $PROFILE and set $KiteFmExe to the binary path.
+$KiteFmExe = "$HOME\bin\kitefm-bin.exe"
 
 function kitefm {
     $tmp = [System.IO.Path]::GetTempFileName()

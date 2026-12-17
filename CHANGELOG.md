@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- `scripts/kitefm.cmd` 移除括號區塊，避免 `%KITEFM_DIR%` 在 `set /p` 執行前就被展開成空值、造成 `cd` 語法錯誤。
+- `scripts/kitefm.cmd`／`kitefm.ps1` 註解改純 ASCII、`.cmd` 改 CRLF 換行並加 `.gitattributes` 固定，避免 cmd 以 Big5 解析 UTF-8 中文註解造成亂碼與批次解析錯誤。
+- cmd wrapper 改呼叫 `kitefm-bin.exe`，避免與 `kitefm.cmd` 同名時 cmd 依 PATHEXT 先跑 exe、wrapper 不被呼叫，`Q` 熱鍵在 cmd 也能自動切換目錄。
 - Repo 結構整理：程式碼移入 `src/`、規格移入 `docs/specs/`，建置腳本與 README 路徑同步更新；功能不變。
 
 ## 0.2.0

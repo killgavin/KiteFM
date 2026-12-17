@@ -5,3 +5,4 @@ kitefm-*
 config.json
 trash/
 *.tmp
+/kitefm.cmd
