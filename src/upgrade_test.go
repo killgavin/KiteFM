@@ -122,6 +122,9 @@ func TestUpgradeEndToEndWithFakeRelease(t *testing.T) {
 }
 
 func TestUpgradeRefusesDowngradeAndChecksumMismatch(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("fixture is a Unix shell script; fail-closed on-disk version check cannot execute it on Windows")
+	}
 	dir := t.TempDir()
 	exe := filepath.Join(dir, "kitefm")
 	original := "#!/bin/sh\necho 'kitefm 0.3.0-dev'\n"

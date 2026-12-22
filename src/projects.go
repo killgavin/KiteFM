@@ -220,6 +220,11 @@ func validateProjectName(name string) error {
 }
 
 func validateProjectDir(path string) error {
+	if !filepath.IsAbs(path) {
+		// e.g. cwd was deleted and Getwd fell back to ".": registering a
+		// relative path would write a store loadProjects then refuses.
+		return fmt.Errorf("路徑不是絕對路徑，無法登記：%s", path)
+	}
 	if strings.ContainsAny(path, "\r\n") {
 		return fmt.Errorf("路徑含換行，無法登記：%q", path)
 	}

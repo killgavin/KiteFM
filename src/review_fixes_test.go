@@ -250,3 +250,17 @@ func TestUpgradeFailsClosedOnUnknownOnDiskVersion(t *testing.T) {
 		t.Fatal("executable modified despite abort")
 	}
 }
+
+// Round-3 P2-01: a relative final path (e.g. cwd deleted, Getwd fell back
+// to ".") must be refused at registration, leaving the store untouched.
+func TestAddRefusesRelativeFinalPath(t *testing.T) {
+	dir := t.TempDir()
+	storePath := filepath.Join(dir, "projects.json")
+	var out strings.Builder
+	if err := runProjectCommand([]string{"add"}, storePath, ".", &out); err == nil {
+		t.Fatal("add with relative cwd should be refused")
+	}
+	if _, err := os.Stat(storePath); !os.IsNotExist(err) {
+		t.Fatal("refused add should not create the store")
+	}
+}
