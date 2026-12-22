@@ -57,9 +57,13 @@ type keyParser struct {
 	pendingAt time.Time
 	pasting   bool
 	paste     []byte
+	pasteAt   time.Time
 }
 
 func (p *keyParser) feed(data []byte) []Key {
+	if p.pasting {
+		p.pasteAt = time.Now()
+	}
 	p.buf = append(p.buf, data...)
 	if len(p.buf) > 0 && p.pendingAt.IsZero() {
 		p.pendingAt = time.Now()
@@ -75,7 +79,7 @@ func (p *keyParser) feed(data []byte) []Key {
 			keys = append(keys, *key)
 		}
 	}
-	if len(p.buf) == 0 {
+	if len(p.buf) == 0 && !p.pasting {
 		p.pendingAt = time.Time{}
 	} else if p.pendingAt.IsZero() {
 		p.pendingAt = time.Now()
@@ -84,6 +88,20 @@ func (p *keyParser) feed(data []byte) []Key {
 }
 
 func (p *keyParser) flushEscape() []Key {
+	// An unterminated bracketed paste must not swallow every later key
+	// (including Ctrl+C) forever: after an inactivity timeout, deliver
+	// what arrived as a paste and return to normal parsing.
+	if p.pasting && !p.pasteAt.IsZero() && time.Since(p.pasteAt) > 2*time.Second {
+		text := string(p.paste) + string(p.buf)
+		p.pasting = false
+		p.paste = nil
+		p.buf = nil
+		p.pendingAt = time.Time{}
+		if text != "" {
+			return []Key{{Type: KeyPaste, Text: text}}
+		}
+		return nil
+	}
 	if len(p.buf) == 1 && p.buf[0] == 0x1b {
 		p.buf = nil
 		p.pendingAt = time.Time{}
@@ -106,6 +124,7 @@ func (p *keyParser) parseOne() (*Key, int, bool) {
 			text := string(p.paste)
 			p.paste = nil
 			p.pasting = false
+			p.pasteAt = time.Time{}
 			return &Key{Type: KeyPaste, Text: text}, idx + len(end), true
 		}
 		// Keep a tail that might be the start of the end marker.
@@ -305,6 +324,7 @@ func (p *keyParser) parseCSI() (*Key, int, bool) {
 		case 200:
 			p.pasting = true
 			p.paste = nil
+			p.pasteAt = time.Now()
 			return nil, consumed, true
 		case 201:
 			return nil, consumed, true

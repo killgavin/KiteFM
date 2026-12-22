@@ -6,19 +6,19 @@ KiteFM 的最初需求是記錄已有專案與所在路徑，讓使用者在命�
 
 ### 專案跳轉
 
-- 登記資料存獨立 `projects.json`（設定目錄下；`--portable` 時在執行檔旁，`--config` 時與設定檔同目錄），每筆只有名稱、路徑、最近使用時間。名稱不可重複（不分大小寫）、同一路徑不重複登記；`add/list/update/remove/check` 為保留字，不能當專案名稱。
+- 登記資料存獨立 `projects.json`（設定目錄下；`--portable` 時在執行檔旁，`--config` 時與設定檔同目錄），每筆只有名稱、路徑、最近使用時間。名稱不可重複（不分大小寫）、同一路徑不重複登記；`add/list/update/remove/check/help/files/upgrade` 為保留字，不能當專案名稱。
 - `kitefm add [名稱] [路徑]`：省略路徑用目前資料夾，省略名稱用資料夾名；路徑必須是存在的資料夾。`update <名稱> [路徑]` 更新搬家後的路徑；`remove <名稱>` 只移除登記，不刪檔案；`check` 列出路徑已不存在的專案。
 - `kitefm` 開專案清單：輸入關鍵字即時篩選（名稱完全符合＞名稱開頭＞名稱包含＞路徑包含，同級最近用過優先），上下鍵選擇，Enter 跳轉並結束，Esc／Ctrl+C 取消並留在原目錄。路徑不存在的專案標示 `[不存在]`，Enter 不跳轉並顯示原路徑。
 - `kitefm <關鍵字>`：唯一符合直接跳轉；多個符合開清單並預填關鍵字；無符合開清單讓使用者修改關鍵字。非互動環境下多個或無符合時以錯誤訊息列出候選，不等待輸入。
-- 跳轉透過既有 wrapper（`--cwd-file`）改變 shell 目錄；未用 wrapper 時印出 `Set-Location '...'`。取消時不寫 cwd 檔，shell 目錄不變。
+- 跳轉透過 wrapper（`--cwd-file`，UTF-8 無 BOM）改變 shell 目錄：PowerShell 以 UTF-8 讀取並用 `-LiteralPath` 切換，cmd 讀取期間暫時切換 code page 65001 後還原；登記的讀寫以跨程序鎖序列化，選定後鎖內重讀確認登記未異動才跳轉，避免多終端機舊快照覆寫。未用 wrapper 時印出 `Set-Location -LiteralPath '...'`。取消時不寫 cwd 檔，shell 目錄不變。
 - 明確不做：掃描匯入、別名、標籤、分類、模糊搜尋、跨機同步。實際使用證明需要時再評估。
 
 ### 手動更新
 
 - `kitefm upgrade` 查 GitHub 最新 Release（`killgavin/KiteFM`），有較新版才下載對應平台 zip 與 `SHA256SUMS.txt`；`--check` 只回報不下載。平常不連網、不做啟動檢查、不全自動安裝。
 - 版本比較擋降版：開發版（如 `0.3.0-dev`）比最新正式版新時不更新；正式版同號高於開發版，可由 dev 升級到正式版。
-- 下載只接受 `api.github.com`／`github.com` 的 HTTPS 來源，大小有上限；SHA-256 對不上即中止且不動現有執行檔。zip 只取預期的執行檔（Windows `kitefm-bin.exe`、其他 `kitefm`），不解出其他檔案。
-- 替換前先在同目錄寫暫存檔並跑新版 `--version` 確認版本正確，再把舊 exe 改名保留、新 exe 就位；任一步失敗退回舊版。wrapper（`kitefm.cmd`／PowerShell 函式）不跟著更新，變更時於更新訊息提醒手動處理。
+- 下載只接受 HTTPS 且 host 為 `api.github.com`／`github.com`／GitHub 官方資產 CDN（`release-assets.githubusercontent.com`、`objects.githubusercontent.com`），每一跳 redirect 都檢查、次數有上限，大小有上限；SHA-256 對不上即中止且不動現有執行檔（校驗碼與 zip 同在一個 Release，以 repo 帳號為信任根，只防損壞不防 Release 被竄改）。zip 只取預期的執行檔（Windows `kitefm-bin.exe`、其他 `kitefm`），不解出其他檔案，解壓長度以 limit+1 驗證。
+- 同一執行檔同時只允許一個 upgrade（跨程序鎖，等待者醒來後重查版本、不覆蓋較新版）。替換前先在同目錄寫暫存檔（Windows 帶 `.exe`）並跑新版 `--version` 確認版本正確，再把舊 exe 改名為唯一備份、新 exe 就位；失敗退回舊版，退回也失敗時明列備份路徑與手動復原方式，不宣稱已回復。wrapper（`kitefm.cmd`／PowerShell 函式）不跟著更新，變更時於更新訊息提醒手動處理。
 
 ## 目的（舊版檔案總管，`--files`）
 
@@ -49,7 +49,7 @@ KiteFM 是個人用途的 command line 輕便檔案總管。版面接近 Windows
 - Tab 切換左側導覽與右側檔案清單。
 - Ctrl+L 或 g 輸入路徑，支援 `~` 與相對路徑。
 - `/` 篩選目前資料夾；`F` 遞迴搜尋檔名，上限 5000 筆，可 Esc 取消。
-- `o` 切換排序欄位，`O` 反轉排序；隱藏檔預設顯示，`.` 切換（舊設定檔一次性遷移為顯示，之後切換選擇照常保存）；Ctrl+R 重新整理。
+- `o` 切換排序欄位，`O` 反轉排序；隱藏檔預設顯示，`.` 切換（舊設定檔無標記的 `show_hidden=false` 無法區分舊預設與使用者主動關閉，一律一次性重置為顯示，之後切換選擇照常保存）；Ctrl+R 重新整理。
 - `v` 切換文字預覽；只讀取前 64 KiB，二進位檔不直接傾印。
 - `e` 用 `$VISUAL`／`$EDITOR` 編輯；未設定時 Windows 用 Notepad，Linux／macOS 用 vi。
 - `:` 在目前目錄執行 shell 指令，執行完按 Enter 返回。

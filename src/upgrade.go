@@ -77,6 +77,22 @@ func runUpgrade(args []string, out io.Writer) error {
 }
 
 func (u *upgrader) run(checkOnly bool) error {
+	if !checkOnly {
+		// One upgrade at a time per executable: a second process waits,
+		// then re-checks versions below instead of overwriting a newer
+		// binary with the one it downloaded earlier.
+		release, err := acquireFileLock(u.exePath+".upgrade.lock", 3*time.Minute, 10*time.Minute)
+		if err != nil {
+			return err
+		}
+		defer release()
+		if onDisk, err := binaryVersion(u.exePath); err == nil {
+			if cmp, cerr := compareVersions(onDisk, u.currentVersion); cerr == nil && cmp > 0 {
+				fmt.Fprintf(u.out, "已由另一個程序更新到 v%s，不重複更新。\n", onDisk)
+				return nil
+			}
+		}
+	}
 	rel, err := u.fetchLatest()
 	if err != nil {
 		return err
@@ -141,7 +157,11 @@ func (u *upgrader) run(checkOnly bool) error {
 // then swaps it into place, rolling back on any failure.
 func (u *upgrader) install(binData []byte, latest string) error {
 	dir := filepath.Dir(u.exePath)
-	tmp, err := os.CreateTemp(dir, ".kitefm-new-*")
+	pattern := ".kitefm-new-*"
+	if u.goos == "windows" {
+		pattern = ".kitefm-new-*.exe"
+	}
+	tmp, err := os.CreateTemp(dir, pattern)
 	if err != nil {
 		return fmt.Errorf("無法在執行檔目錄建立暫存檔（權限不足？）：%w", err)
 	}
@@ -161,33 +181,46 @@ func (u *upgrader) install(binData []byte, latest string) error {
 		return fmt.Errorf("新版執行檔驗證失敗，已中止更新，現有執行檔未動：%w", err)
 	}
 
-	backup := u.exePath + ".old"
-	_ = os.Remove(backup)
+	backup := fmt.Sprintf("%s.old-%d-%d", u.exePath, os.Getpid(), time.Now().UnixNano())
 	if err := os.Rename(u.exePath, backup); err != nil {
 		return fmt.Errorf("無法備份現有執行檔：%w", err)
 	}
 	if err := os.Rename(tmpName, u.exePath); err != nil {
-		_ = os.Rename(backup, u.exePath)
+		if rerr := os.Rename(backup, u.exePath); rerr != nil {
+			return fmt.Errorf("替換執行檔失敗（%v），且退回舊版也失敗（%v）。舊版執行檔在 %s，請手動改名回 %s", err, rerr, backup, u.exePath)
+		}
 		return fmt.Errorf("替換執行檔失敗，已退回舊版：%w", err)
 	}
 	// On Windows the renamed old binary may still be locked by this
-	// process; leaving it behind is harmless and the next upgrade
-	// removes it.
-	_ = os.Remove(backup)
+	// process; leaving it behind is harmless.
+	if err := os.Remove(backup); err != nil {
+		fmt.Fprintf(u.out, "舊版備份暫時無法刪除，可手動移除：%s\n", backup)
+	}
 	fmt.Fprintf(u.out, "已更新到 v%s（原版本 %s）。wrapper（kitefm.cmd／PowerShell 函式）未變更，如新版有 wrapper 變更請看 Release 說明手動處理。\n", latest, u.currentVersion)
 	return nil
 }
 
-func verifyBinaryVersion(path, want string) error {
+func binaryVersion(path string) (string, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 	out, err := exec.CommandContext(ctx, path, "--version").Output()
 	if err != nil {
-		return err
+		return "", err
 	}
 	fields := strings.Fields(string(out))
-	if len(fields) != 2 || fields[0] != "kitefm" || strings.TrimPrefix(fields[1], "v") != want {
-		return fmt.Errorf("--version 輸出不符：%q", strings.TrimSpace(string(out)))
+	if len(fields) != 2 || fields[0] != "kitefm" {
+		return "", fmt.Errorf("--version 輸出不符：%q", strings.TrimSpace(string(out)))
+	}
+	return strings.TrimPrefix(fields[1], "v"), nil
+}
+
+func verifyBinaryVersion(path, want string) error {
+	got, err := binaryVersion(path)
+	if err != nil {
+		return err
+	}
+	if got != want {
+		return fmt.Errorf("--version 版本不符：得到 %s，想要 %s", got, want)
 	}
 	return nil
 }
@@ -216,8 +249,14 @@ func (u *upgrader) download(rawURL string, limit int64) ([]byte, error) {
 		return nil, err
 	}
 	req.Header.Set("User-Agent", "kitefm/"+u.currentVersion)
-	req.Header.Set("Accept", "application/vnd.github+json")
-	resp, err := u.client.Do(req)
+	if req.URL.Host == "api.github.com" {
+		req.Header.Set("Accept", "application/vnd.github+json")
+	}
+	client := *u.client
+	if client.CheckRedirect == nil && !u.allowInsecure {
+		client.CheckRedirect = checkUpgradeRedirect
+	}
+	resp, err := client.Do(req)
 	if err != nil {
 		return nil, fmt.Errorf("連線 GitHub 失敗：%w", err)
 	}
@@ -245,6 +284,26 @@ func (u *upgrader) validateURL(rawURL string) error {
 	}
 	if parsed.Scheme != "https" || (parsed.Host != "api.github.com" && parsed.Host != "github.com") {
 		return fmt.Errorf("拒絕非 GitHub 的下載來源：%s", rawURL)
+	}
+	return nil
+}
+
+// checkUpgradeRedirect enforces the download trust boundary on every hop:
+// HTTPS only, and only GitHub's API/download hosts plus its official
+// release-asset CDNs (browser_download_url redirects there).
+func checkUpgradeRedirect(req *http.Request, via []*http.Request) error {
+	if len(via) >= 10 {
+		return errors.New("下載重導向次數過多")
+	}
+	switch req.URL.Host {
+	case "api.github.com", "github.com",
+		"release-assets.githubusercontent.com",
+		"objects.githubusercontent.com":
+	default:
+		return fmt.Errorf("拒絕重導向到非 GitHub 來源：%s", req.URL)
+	}
+	if req.URL.Scheme != "https" {
+		return fmt.Errorf("拒絕非 HTTPS 重導向：%s", req.URL)
 	}
 	return nil
 }
@@ -285,7 +344,14 @@ func extractZipEntry(zipData []byte, entryName string) ([]byte, error) {
 			return nil, err
 		}
 		defer rc.Close()
-		return io.ReadAll(io.LimitReader(rc, 128<<20))
+		data, err := io.ReadAll(io.LimitReader(rc, (128<<20)+1))
+		if err != nil {
+			return nil, err
+		}
+		if len(data) > 128<<20 {
+			return nil, errors.New("zip 內的執行檔異常過大，拒絕更新")
+		}
+		return data, nil
 	}
 	return nil, fmt.Errorf("zip 裡找不到執行檔 %s，拒絕更新", entryName)
 }

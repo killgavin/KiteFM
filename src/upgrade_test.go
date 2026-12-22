@@ -11,6 +11,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 )
@@ -86,6 +87,9 @@ func makeZip(t *testing.T, entry, content string) []byte {
 }
 
 func TestUpgradeEndToEndWithFakeRelease(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("fixture is a Unix shell script; Windows PE replacement is rehearsed on a real Windows machine before release")
+	}
 	dir := t.TempDir()
 	exe := filepath.Join(dir, "kitefm")
 	oldScript := "#!/bin/sh\necho 'kitefm 0.2.0'\n"

@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- 第一輪三方複審（ChatGPT／Gemini）修正：projects.json 跨程序鎖與選定後重讀確認（防多終端機舊快照覆寫）、讀寫大小上限一致、路徑不 TrimSpace 且拒絕相對路徑；upgrade 跨程序互斥、唯一備份與回復錯誤明列、redirect 逐跳白名單、解壓 limit+1、Windows 暫存檔帶 .exe；PowerShell wrapper UTF-8 讀取與 -LiteralPath、cmd 暫時切換 code page 65001；不完整 bracketed paste 逾時復原；文件揭露 show_hidden 一次性重置。
 - 新增手動更新 `kitefm upgrade [--check]`：查 GitHub 最新 Release，驗證 SHA-256 後替換執行檔，失敗退回舊版，開發版不降版；平常不連網、不自動檢查，wrapper 不跟著更新。
 - 舊版檔案總管（`--files`）改為預設顯示隱藏資料夾，`.` 仍可切換；舊設定檔的 `show_hidden=false` 視為舊預設，載入時一次性遷移為顯示，之後使用者的切換選擇照常保存。
 - 功能瘦身（0.3.0-dev）：預設改為專案目錄跳轉。`kitefm` 開專案清單篩選、`kitefm <關鍵字>` 唯一符合直接跳，`add/list/update/remove/check` 管理登記，資料存獨立 `projects.json`（名稱、路徑、最近使用時間）。舊版檔案總管退到 `kitefm --files`，試用期保留、確認不需要後移除。

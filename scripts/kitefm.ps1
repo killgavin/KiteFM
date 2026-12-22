@@ -6,11 +6,15 @@ function kitefm {
     $tmp = [System.IO.Path]::GetTempFileName()
     try {
         & $KiteFmExe --cwd-file $tmp @args
-        if (Test-Path $tmp) {
-            $dir = (Get-Content $tmp -Raw).Trim()
-            if ($dir -and (Test-Path $dir)) { Set-Location $dir }
+        if (Test-Path -LiteralPath $tmp) {
+            # The binary writes UTF-8 without BOM; Windows PowerShell 5.1
+            # would otherwise decode it with the ANSI code page and garble
+            # non-ASCII paths. Trim only the line ending, never spaces
+            # (a trailing space can be part of the directory name).
+            $dir = (Get-Content -LiteralPath $tmp -Raw -Encoding UTF8).TrimEnd("`r", "`n")
+            if ($dir -and (Test-Path -LiteralPath $dir)) { Set-Location -LiteralPath $dir }
         }
     } finally {
-        Remove-Item $tmp -ErrorAction SilentlyContinue
+        Remove-Item -LiteralPath $tmp -ErrorAction SilentlyContinue
     }
 }

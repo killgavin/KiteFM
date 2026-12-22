@@ -96,9 +96,8 @@ func main() {
 	if !projectExists(*selected) {
 		fatal(fmt.Errorf("專案「%s」的路徑不存在：%s（搬家後用 kitefm update %s 更新）", selected.Name, selected.Path, selected.Name))
 	}
-	touchProject(&store, selected.Name, time.Now())
-	if err := saveProjects(storePath, store); err != nil {
-		fmt.Fprintf(os.Stderr, "kitefm: 記錄最近使用時間失敗：%v\n", err)
+	if err := confirmAndTouch(storePath, *selected, time.Now()); err != nil {
+		fatal(err)
 	}
 	if *cwdFile != "" {
 		if err := os.WriteFile(*cwdFile, []byte(selected.Path+"\n"), 0o600); err != nil {
@@ -107,7 +106,7 @@ func main() {
 		return
 	}
 	// 沒有 wrapper 時子程式無法改變父 shell 目錄，印出指令供貼上執行。
-	fmt.Printf("Set-Location '%s'\n", strings.ReplaceAll(selected.Path, "'", "''"))
+	fmt.Printf("Set-Location -LiteralPath '%s'\n", strings.ReplaceAll(selected.Path, "'", "''"))
 }
 
 func runLegacy(configPath, listPath string, args []string, noColor bool, cwdFile string) {

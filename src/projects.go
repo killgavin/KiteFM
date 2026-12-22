@@ -35,23 +35,66 @@ func projectsPath(configPath string) string {
 	return filepath.Join(filepath.Dir(configPath), "projects.json")
 }
 
+const maxProjectsBytes = 1 << 20
+
 func loadProjects(path string) (projectStore, error) {
 	var store projectStore
-	data, err := os.ReadFile(path)
+	f, err := os.Open(path)
 	if errors.Is(err, os.ErrNotExist) {
 		return store, nil
 	}
 	if err != nil {
 		return store, err
 	}
-	if len(data) > 1<<20 {
+	defer f.Close()
+	data, err := io.ReadAll(io.LimitReader(f, maxProjectsBytes+1))
+	if err != nil {
+		return store, err
+	}
+	if len(data) > maxProjectsBytes {
 		return store, errors.New("projects.json 超過 1 MiB，拒絕讀取")
 	}
 	if err := json.Unmarshal(data, &store); err != nil {
 		return store, fmt.Errorf("projects.json 解析失敗：%w", err)
 	}
 	store.Projects = cleanProjects(store.Projects)
+	for _, p := range store.Projects {
+		if !filepath.IsAbs(p.Path) || strings.ContainsAny(p.Path, "\r\n") {
+			return store, fmt.Errorf("projects.json 裡專案「%s」的路徑不是絕對路徑或含換行：%q，請修正或移除該筆登記", p.Name, p.Path)
+		}
+	}
 	return store, nil
+}
+
+// withProjectsLock serializes read-modify-write of projects.json across
+// processes so concurrent terminals cannot overwrite each other's changes
+// with a stale snapshot.
+func withProjectsLock(storePath string, fn func() error) error {
+	release, err := acquireFileLock(storePath+".lock", 5*time.Second, 30*time.Second)
+	if err != nil {
+		return err
+	}
+	defer release()
+	return fn()
+}
+
+// confirmAndTouch reloads the store under lock after the user picks a
+// project, verifies the registration still points at the same path, and
+// updates only that entry's last-used time. Other terminals' changes made
+// while the picker was open are preserved.
+func confirmAndTouch(storePath string, selected Project, now time.Time) error {
+	return withProjectsLock(storePath, func() error {
+		store, err := loadProjects(storePath)
+		if err != nil {
+			return err
+		}
+		i := findProject(store.Projects, selected.Name)
+		if i < 0 || !samePath(store.Projects[i].Path, selected.Path) {
+			return fmt.Errorf("專案「%s」的登記已異動，請重新選擇", selected.Name)
+		}
+		store.Projects[i].LastUsed = now
+		return saveProjects(storePath, store)
+	})
 }
 
 func saveProjects(path string, store projectStore) error {
@@ -67,6 +110,9 @@ func saveProjects(path string, store projectStore) error {
 		return err
 	}
 	data = append(data, '\n')
+	if len(data) > maxProjectsBytes {
+		return errors.New("projects.json 超過 1 MiB，拒絕寫入（舊檔未動）")
+	}
 	tmp, err := os.CreateTemp(filepath.Dir(path), ".projects-*.tmp")
 	if err != nil {
 		return err
@@ -93,7 +139,8 @@ func cleanProjects(in []Project) []Project {
 	out := make([]Project, 0, len(in))
 	for _, p := range in {
 		p.Name = strings.TrimSpace(p.Name)
-		p.Path = strings.TrimSpace(p.Path)
+		// Path is kept verbatim: a trailing space can be part of a real
+		// directory name, and trimming would silently point elsewhere.
 		if p.Name == "" || p.Path == "" {
 			continue
 		}
@@ -150,6 +197,9 @@ func validateProjectName(name string) error {
 }
 
 func validateProjectDir(path string) error {
+	if strings.ContainsAny(path, "\r\n") {
+		return fmt.Errorf("路徑含換行，無法登記：%q", path)
+	}
 	st, err := os.Stat(path)
 	if err != nil {
 		return fmt.Errorf("路徑不存在：%s", path)
@@ -259,12 +309,6 @@ func resolveKeyword(projects []Project, keyword string) (*Project, []Project) {
 	return nil, matches
 }
 
-func touchProject(store *projectStore, name string, now time.Time) {
-	if i := findProject(store.Projects, name); i >= 0 {
-		store.Projects[i].LastUsed = now
-	}
-}
-
 func isProjectSubcommand(s string) bool {
 	switch strings.ToLower(s) {
 	case "add", "list", "update", "remove", "check", "help":
@@ -288,6 +332,15 @@ func runProjectCommand(args []string, storePath, cwd string, out io.Writer) erro
 		return nil
 	}
 
+	if cmd == "add" || cmd == "update" || cmd == "remove" {
+		return withProjectsLock(storePath, func() error {
+			return runProjectCommandLocked(cmd, rest, storePath, cwd, out)
+		})
+	}
+	return runProjectCommandLocked(cmd, rest, storePath, cwd, out)
+}
+
+func runProjectCommandLocked(cmd string, rest []string, storePath, cwd string, out io.Writer) error {
 	store, err := loadProjects(storePath)
 	if err != nil {
 		return err
