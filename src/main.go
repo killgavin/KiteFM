@@ -63,6 +63,9 @@ func main() {
 	// 專案跳轉：無關鍵字開清單；唯一符合直接跳；多個符合開清單篩選。
 	startBrowse := len(args) > 0 && strings.EqualFold(args[0], "browse")
 	if startBrowse {
+		if len(args) > 1 {
+			fatal(fmt.Errorf("kitefm browse 不接受額外引數：%s", strings.Join(args[1:], " ")))
+		}
 		args = args[1:]
 	}
 	keyword := strings.Join(args, " ")
@@ -92,10 +95,12 @@ func main() {
 			fatal(fmt.Errorf("「%s」符合多個專案：%s", keyword, strings.Join(names, "、")))
 		}
 		browseStart := cwd
-		if st, err := os.Stat(browseStart); err != nil || !st.IsDir() {
-			if home, err := os.UserHomeDir(); err == nil {
-				browseStart = home
+		if st, err := os.Stat(browseStart); err != nil || !st.IsDir() || !filepath.IsAbs(browseStart) {
+			home, err := os.UserHomeDir()
+			if err != nil || !filepath.IsAbs(home) {
+				fatal(fmt.Errorf("目前目錄無法使用，且找不到家目錄"))
 			}
+			browseStart = home
 		}
 		register := func(name, path string) ([]Project, error) {
 			var refreshed []Project
@@ -120,6 +125,9 @@ func main() {
 			fatal(err)
 		}
 		if result.jumpPath != "" {
+			if err := validateJumpPath(result.jumpPath); err != nil {
+				fatal(err)
+			}
 			// 從資料夾瀏覽直接跳轉（未登記也可以）。
 			if *cwdFile != "" {
 				if err := os.WriteFile(*cwdFile, []byte(result.jumpPath+"\n"), 0o600); err != nil {
@@ -135,8 +143,8 @@ func main() {
 	if selected == nil {
 		return // 使用者取消，留在原目錄
 	}
-	if !projectExists(*selected) {
-		fatal(fmt.Errorf("專案「%s」的路徑不存在：%s（搬家後用 kitefm update %s 更新）", selected.Name, selected.Path, selected.Name))
+	if err := validateJumpPath(selected.Path); err != nil {
+		fatal(fmt.Errorf("專案「%s」%v（搬家後用 kitefm update %s 更新）", selected.Name, err, selected.Name))
 	}
 	if warnErr, err := confirmAndTouch(storePath, *selected, time.Now()); err != nil {
 		fatal(err)

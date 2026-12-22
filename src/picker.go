@@ -73,7 +73,7 @@ func runPicker(projects []Project, initialQuery string, startBrowse bool, browse
 			if err != nil {
 				w.message = err.Error()
 			} else {
-				w.projects = refreshed
+				w.refreshProjects(refreshed)
 				w.message = "已登記：" + string(w.name)
 			}
 		}

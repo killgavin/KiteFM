@@ -1,7 +1,9 @@
 package main
 
 import (
+	"errors"
 	"fmt"
+	"os"
 	"path/filepath"
 	"strings"
 )
@@ -33,6 +35,7 @@ type workspace struct {
 	browsePath string // tree cursor path; right pane lists its children
 	expanded   map[string]bool
 	cache      map[string][]string
+	readErr    map[string]error
 	treeCur    int
 	rightCur   int
 	rightQuery []rune
@@ -54,6 +57,7 @@ func newWorkspace(projects []Project, initialQuery string, startBrowse bool, bro
 		query:    []rune(initialQuery),
 		expanded: map[string]bool{},
 		cache:    map[string][]string{},
+		readErr:  map[string]error{},
 		focus:    paneLeft,
 		lastMain: paneRight,
 		color:    color,
@@ -69,10 +73,26 @@ func (w *workspace) setRoot(root string) {
 	w.root = root
 	w.browsePath = root
 	w.expanded = map[string]bool{root: true}
+	w.cache = map[string][]string{}
+	w.readErr = map[string]error{}
 	w.treeCur = 0
+	w.resetRight()
+}
+
+// resetRight clears right-pane selection/filter. Every browsePath change
+// goes through setBrowsePath so the right pane can never keep a stale
+// cursor or filter from the previous directory (P1-01).
+func (w *workspace) resetRight() {
 	w.rightCur = 0
 	w.rightQuery = nil
 	w.rightFilt = false
+}
+
+func (w *workspace) setBrowsePath(path string) {
+	if path != w.browsePath {
+		w.browsePath = path
+		w.resetRight()
+	}
 }
 
 func (w *workspace) children(dir string) []string {
@@ -81,11 +101,39 @@ func (w *workspace) children(dir string) []string {
 	}
 	names, err := listDirs(dir)
 	if err != nil {
+		// Do not cache failures as empty directories; allow retry (P2-01).
+		w.readErr[dir] = err
 		w.message = fmt.Sprintf("無法讀取 %s：%v", displayDir(dir), err)
-		names = nil
+		return nil
 	}
+	delete(w.readErr, dir)
 	w.cache[dir] = names
 	return names
+}
+
+// childrenFresh re-reads dir and updates the cache (explicit enter/expand).
+func (w *workspace) childrenFresh(dir string) ([]string, error) {
+	names, err := listDirs(dir)
+	if err != nil {
+		w.readErr[dir] = err
+		return nil, err
+	}
+	delete(w.readErr, dir)
+	w.cache[dir] = names
+	return names, nil
+}
+
+// withinDir reports whether child is parent or inside it, using filepath.Rel
+// so /tmp/proj2 is not inside /tmp/proj (P2-06).
+func withinDir(parent, child string) bool {
+	if parent == "" {
+		return true
+	}
+	rel, err := filepath.Rel(parent, child)
+	if err != nil {
+		return false
+	}
+	return rel == "." || (rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)))
 }
 
 func (w *workspace) filteredProjects() []Project {
@@ -110,9 +158,8 @@ func (w *workspace) nodes() []treeNode {
 		}
 	}
 	if w.root == "" {
-		for _, drive := range w.children("") {
-			walk(drive, 0)
-		}
+		// Virtual root node so selection and browsePath agree at drive level.
+		walk("", 0)
 	} else {
 		walk(w.root, 0)
 	}
@@ -128,18 +175,19 @@ func (w *workspace) syncTreeCursor() {
 		w.treeCur = 0
 	}
 	if len(nodes) > 0 {
-		w.browsePath = nodes[w.treeCur].path
+		w.setBrowsePath(nodes[w.treeCur].path)
 	}
 }
 
-func (w *workspace) moveTreeTo(path string) {
+func (w *workspace) moveTreeTo(path string) bool {
 	for i, n := range w.nodes() {
 		if n.path == path {
 			w.treeCur = i
-			w.browsePath = path
-			return
+			w.setBrowsePath(path)
+			return true
 		}
 	}
+	return false
 }
 
 func (w *workspace) rightEntries() []string {
@@ -157,44 +205,107 @@ func (w *workspace) rightEntries() []string {
 	return out
 }
 
-func (w *workspace) rightTarget() string {
+func (w *workspace) clampRight() {
 	entries := w.rightEntries()
-	if len(entries) > 0 && w.rightCur < len(entries) {
-		if w.browsePath == "" {
-			return entries[w.rightCur]
-		}
-		return filepath.Join(w.browsePath, entries[w.rightCur])
+	if w.rightCur > len(entries)-1 {
+		w.rightCur = len(entries) - 1
 	}
-	return w.browsePath
+	if w.rightCur < 0 {
+		w.rightCur = 0
+	}
+}
+
+// rightTarget returns the a/g target and whether it is valid. Only a truly
+// empty directory targets the current directory; filter-no-match, read
+// failure, or an invalid cursor must not silently fall back (P1-01).
+func (w *workspace) rightTarget() (string, bool) {
+	if _, failed := w.readErr[w.browsePath]; failed {
+		return "", false
+	}
+	entries := w.rightEntries()
+	if len(entries) == 0 {
+		if len(w.rightQuery) > 0 || w.browsePath == "" {
+			return "", false
+		}
+		return w.browsePath, true
+	}
+	if w.rightCur < 0 || w.rightCur >= len(entries) {
+		return "", false
+	}
+	if w.browsePath == "" {
+		return entries[w.rightCur], true
+	}
+	return filepath.Join(w.browsePath, entries[w.rightCur]), true
+}
+
+// validateJumpPath checks a g-jump target before leaving the UI (P1-03).
+func validateJumpPath(path string) error {
+	if path == "" {
+		return errors.New("先進入一個磁碟機再跳轉")
+	}
+	if !filepath.IsAbs(path) {
+		return fmt.Errorf("路徑不是絕對路徑，無法跳轉：%s", path)
+	}
+	if strings.ContainsAny(path, "\r\n") {
+		return fmt.Errorf("路徑含換行，無法跳轉：%q", path)
+	}
+	st, err := os.Stat(path)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return fmt.Errorf("路徑不存在：%s", path)
+		}
+		return fmt.Errorf("路徑無法存取：%s（%v）", path, err)
+	}
+	if !st.IsDir() {
+		return fmt.Errorf("路徑不是資料夾：%s", path)
+	}
+	return nil
+}
+
+func (w *workspace) jumpTo(target string) (wsAction, *Project, string) {
+	if err := validateJumpPath(target); err != nil {
+		w.message = err.Error()
+		return wsNone, nil, ""
+	}
+	return wsJumpPath, nil, target
 }
 
 // enterPath makes path the browse location, expanding tree ancestors.
 func (w *workspace) enterPath(path string) {
-	if _, err := listDirs(path); err != nil {
+	if _, err := w.childrenFresh(path); err != nil {
 		w.message = fmt.Sprintf("無法進入 %s：%v", path, err)
 		return
 	}
-	// Expand every ancestor between root and path.
-	if w.root != "" && strings.HasPrefix(path, w.root) {
-		cur := w.root
+	if w.root == "" {
+		// Expand virtual root, the drive root, and every ancestor (P1-02).
+		w.expanded[""] = true
+		vol := filepath.VolumeName(path) + string(filepath.Separator)
+		cur := vol
 		w.expanded[cur] = true
-		rel, err := filepath.Rel(w.root, path)
-		if err == nil && rel != "." {
+		if rel, err := filepath.Rel(vol, path); err == nil && rel != "." {
 			for _, part := range strings.Split(rel, string(filepath.Separator)) {
 				cur = filepath.Join(cur, part)
 				w.expanded[cur] = true
 			}
 		}
-	} else if w.root == "" {
-		w.expanded[path] = true
+	} else if withinDir(w.root, path) {
+		cur := w.root
+		w.expanded[cur] = true
+		if rel, err := filepath.Rel(w.root, path); err == nil && rel != "." {
+			for _, part := range strings.Split(rel, string(filepath.Separator)) {
+				cur = filepath.Join(cur, part)
+				w.expanded[cur] = true
+			}
+		}
 	} else {
 		w.setRoot(path)
 	}
-	w.browsePath = path
-	w.moveTreeTo(path)
-	w.rightCur = 0
-	w.rightQuery = nil
-	w.rightFilt = false
+	w.setBrowsePath(path)
+	if !w.moveTreeTo(path) {
+		w.message = "樹狀圖無法定位：" + path
+		return
+	}
+	w.resetRight()
 	w.message = ""
 }
 
@@ -204,20 +315,27 @@ func (w *workspace) goParent() {
 		return
 	}
 	old := w.browsePath
-	if w.root != "" && !strings.HasPrefix(parent, w.root) && parent != w.root {
-		// Above the root: lift the root one level, keep selection.
+	if w.root != "" && !withinDir(w.root, parent) {
+		// Above the root: lift the root one level.
 		w.root = parent
 		w.expanded[parent] = true
 		w.expanded[old] = true
 	}
 	if parent == "" {
 		w.root = ""
+		w.expanded[""] = true
 	}
-	w.browsePath = parent
+	w.setBrowsePath(parent)
 	w.moveTreeTo(parent)
-	w.rightCur = 0
-	w.rightQuery = nil
-	w.rightFilt = false
+	w.resetRight()
+	// Locate the directory we came from in the right pane (P2-04).
+	base := filepath.Base(old)
+	for i, e := range w.rightEntries() {
+		if e == base || (parent == "" && e == old) {
+			w.rightCur = i
+			break
+		}
+	}
 	w.message = ""
 }
 
@@ -343,6 +461,24 @@ func navDelta(key Key) (int, bool) {
 	return 0, false
 }
 
+// refreshProjects replaces the registry after registration, relocating the
+// left cursor by the previously selected name/path (P1-04).
+func (w *workspace) refreshProjects(projects []Project) {
+	var selName, selPath string
+	if matches := w.filteredProjects(); w.leftCur >= 0 && w.leftCur < len(matches) {
+		selName, selPath = matches[w.leftCur].Name, matches[w.leftCur].Path
+	}
+	w.projects = projects
+	matches := w.filteredProjects()
+	for i, p := range matches {
+		if p.Name == selName && p.Path == selPath {
+			w.leftCur = i
+			return
+		}
+	}
+	w.leftCur = moveCursor(w.leftCur, 0, len(matches))
+}
+
 func (w *workspace) leftKey(key Key) (wsAction, *Project, string) {
 	matches := w.filteredProjects()
 	if delta, ok := navDelta(key); ok {
@@ -356,24 +492,18 @@ func (w *workspace) leftKey(key Key) (wsAction, *Project, string) {
 		w.leftCur = 0
 	case KeyEnd:
 		w.leftCur = moveCursor(len(matches), 0, len(matches))
-	case KeyEnter:
+	case KeyEnter, KeyRight:
 		if len(matches) == 0 {
 			return wsNone, nil, ""
 		}
+		w.leftCur = moveCursor(w.leftCur, 0, len(matches))
 		proj := matches[w.leftCur]
-		if !projectExists(proj) {
-			w.message = fmt.Sprintf("路徑不存在：%s（搬家後用 kitefm update %s 更新）", proj.Path, proj.Name)
+		if err := validateJumpPath(proj.Path); err != nil {
+			w.message = fmt.Sprintf("%v（搬家後用 kitefm update %s 更新）", err, proj.Name)
 			return wsNone, nil, ""
 		}
-		return wsJumpProject, &proj, ""
-	case KeyRight:
-		if len(matches) == 0 {
-			return wsNone, nil, ""
-		}
-		proj := matches[w.leftCur]
-		if !projectExists(proj) {
-			w.message = fmt.Sprintf("路徑不存在：%s（搬家後用 kitefm update %s 更新）", proj.Path, proj.Name)
-			return wsNone, nil, ""
+		if key.Type == KeyEnter {
+			return wsJumpProject, &proj, ""
 		}
 		w.setRoot(proj.Path)
 		w.focus = paneTree
@@ -428,9 +558,6 @@ func (w *workspace) treeKey(key Key) (wsAction, *Project, string) {
 	if delta, ok := navDelta(key); ok {
 		w.treeCur = moveCursor(w.treeCur, delta, len(nodes))
 		w.syncTreeCursor()
-		w.rightCur = 0
-		w.rightQuery = nil
-		w.rightFilt = false
 		return wsNone, nil, ""
 	}
 	switch key.Type {
@@ -451,7 +578,7 @@ func (w *workspace) treeKey(key Key) (wsAction, *Project, string) {
 		}
 		path := nodes[w.treeCur].path
 		if !w.expanded[path] {
-			if _, err := listDirs(path); err != nil {
+			if _, err := w.childrenFresh(path); err != nil {
 				w.message = fmt.Sprintf("無法展開 %s：%v", path, err)
 				return wsNone, nil, ""
 			}
@@ -459,15 +586,15 @@ func (w *workspace) treeKey(key Key) (wsAction, *Project, string) {
 		} else if w.treeCur+1 < len(nodes) && nodes[w.treeCur+1].depth > nodes[w.treeCur].depth {
 			w.treeCur++
 			w.syncTreeCursor()
-			w.rightCur = 0
 		}
 	case KeyLeft:
 		if len(nodes) == 0 {
 			return wsNone, nil, ""
 		}
 		path := nodes[w.treeCur].path
-		if w.expanded[path] && path != w.root {
+		if w.expanded[path] {
 			delete(w.expanded, path)
+			w.syncTreeCursor()
 		} else {
 			w.goParent()
 		}
@@ -479,19 +606,20 @@ func (w *workspace) treeKey(key Key) (wsAction, *Project, string) {
 		}
 		switch key.Rune {
 		case 'a':
-			w.startNaming(w.browsePath)
-		case 'g':
 			if w.browsePath == "" {
-				w.message = "先進入一個磁碟機再跳轉"
+				w.message = "先進入一個磁碟機再登記"
 				return wsNone, nil, ""
 			}
-			return wsJumpPath, nil, w.browsePath
+			w.startNaming(w.browsePath)
+		case 'g':
+			return w.jumpTo(w.browsePath)
 		}
 	}
 	return wsNone, nil, ""
 }
 
 func (w *workspace) rightKey(key Key) (wsAction, *Project, string) {
+	w.clampRight()
 	entries := w.rightEntries()
 	if delta, ok := navDelta(key); ok {
 		w.rightCur = moveCursor(w.rightCur, delta, len(entries))
@@ -499,7 +627,7 @@ func (w *workspace) rightKey(key Key) (wsAction, *Project, string) {
 	}
 	switch key.Type {
 	case KeyEscape:
-		if w.rightFilt {
+		if w.rightFilt || len(w.rightQuery) > 0 {
 			w.rightFilt = false
 			w.rightQuery = nil
 			w.rightCur = 0
@@ -511,8 +639,13 @@ func (w *workspace) rightKey(key Key) (wsAction, *Project, string) {
 	case KeyEnd:
 		w.rightCur = moveCursor(len(entries), 0, len(entries))
 	case KeyEnter:
-		if len(entries) > 0 {
-			w.enterPath(w.rightTarget())
+		if w.rightFilt {
+			// Finish filter editing, keep results and cursor for a/g.
+			w.rightFilt = false
+			return wsNone, nil, ""
+		}
+		if target, ok := w.rightTarget(); ok && len(entries) > 0 {
+			w.enterPath(target)
 		}
 	case KeyBackspace:
 		if w.rightFilt {
@@ -553,14 +686,19 @@ func (w *workspace) rightKey(key Key) (wsAction, *Project, string) {
 			w.rightFilt = true
 			w.message = ""
 		case 'a':
-			w.startNaming(w.rightTarget())
-		case 'g':
-			target := w.rightTarget()
-			if target == "" {
-				w.message = "先進入一個磁碟機再跳轉"
+			target, ok := w.rightTarget()
+			if !ok {
+				w.message = "目前沒有可登記的目標（篩選無結果或目錄無法讀取）"
 				return wsNone, nil, ""
 			}
-			return wsJumpPath, nil, target
+			w.startNaming(target)
+		case 'g':
+			target, ok := w.rightTarget()
+			if !ok {
+				w.message = "目前沒有可跳轉的目標（篩選無結果或目錄無法讀取）"
+				return wsNone, nil, ""
+			}
+			return w.jumpTo(target)
 		}
 	}
 	return wsNone, nil, ""
@@ -590,15 +728,13 @@ func (w *workspace) leftColumn() column {
 		if p.Path == w.root {
 			mark = "* "
 		}
-		text := mark + sanitizeDisplay(p.Name)
-		if !projectExists(p) {
-			text += " [不存在]"
-		}
-		rows = append(rows, text)
+		// No per-render stat: a disconnected network path must not block
+		// browsing; existence is validated on Enter/→ (P1-05).
+		rows = append(rows, mark+sanitizeDisplay(p.Name))
 	}
 	title := "登記專案"
 	if len(w.query) > 0 {
-		title += " > " + string(w.query)
+		title += " > " + sanitizeDisplay(string(w.query))
 	}
 	return column{title: title, rows: rows, cursor: w.leftCur, focus: w.focus == paneLeft}
 }
@@ -630,8 +766,11 @@ func (w *workspace) rightColumn() column {
 		rows = append(rows, sanitizeDisplay(e))
 	}
 	title := "目錄"
-	if w.rightFilt {
-		title += " /" + string(w.rightQuery)
+	if len(w.rightQuery) > 0 {
+		title += " /" + sanitizeDisplay(string(w.rightQuery))
+		if !w.rightFilt {
+			title += "（篩選）"
+		}
 	}
 	return column{title: title, rows: rows, cursor: w.rightCur, focus: w.focus == paneRight}
 }
@@ -674,12 +813,29 @@ func renderColumns(cols []column, widths []int, rows int, color bool) []string {
 	return lines
 }
 
-func (w *workspace) render(width, height int) string {
-	if width < 20 {
-		width = 20
+func (w *workspace) currentTarget() (string, bool) {
+	switch w.focus {
+	case paneTree:
+		if w.browsePath == "" {
+			return "", false
+		}
+		return w.browsePath, true
+	case paneRight:
+		return w.rightTarget()
 	}
-	if height < 6 {
-		height = 6
+	return "", false
+}
+
+func (w *workspace) render(width, height int) string {
+	if width < 20 || height < 6 {
+		lines := []string{"視窗太小", "需至少 20x6"}
+		if height < len(lines) {
+			lines = lines[:height]
+		}
+		for i := range lines {
+			lines[i] = truncateWidth(lines[i], width)
+		}
+		return "\x1b[H" + strings.Join(lines, "\x1b[K\r\n") + "\x1b[K"
 	}
 	var cols []column
 	var widths []int
@@ -713,38 +869,55 @@ func (w *workspace) render(width, height int) string {
 		widths = []int{width}
 	}
 
-	var b strings.Builder
-	b.WriteString("\x1b[H")
-	line := func(s string) {
-		b.WriteString(truncateWidth(s, width))
-		b.WriteString("\x1b[K\r\n")
-	}
-	line("KiteFM  目前瀏覽：" + displayDir(w.browsePath))
+	var lines []string
+	lines = append(lines, "KiteFM  目前瀏覽："+sanitizeDisplay(displayDir(w.browsePath)))
 	if w.naming {
-		line("登記名稱：" + string(w.name[:w.nameCur]) + "▏" + string(w.name[w.nameCur:]) + "  （" + sanitizeDisplay(w.namePath) + "）")
+		// Keep the cursor visible for long names by windowing around it.
+		name := sanitizeDisplay(string(w.name[:w.nameCur])) + "▏" + sanitizeDisplay(string(w.name[w.nameCur:]))
+		prefix := "登記名稱："
+		avail := width - stringWidth(prefix)
+		if stringWidth(name) > avail {
+			runes := []rune(name)
+			marker := 0
+			for i, r := range runes {
+				if r == '▏' {
+					marker = i
+					break
+				}
+			}
+			start := marker - avail/2
+			if start < 0 {
+				start = 0
+			}
+			name = truncateWidth(string(runes[start:]), avail)
+		}
+		lines = append(lines, prefix+name+"  （"+sanitizeDisplay(w.namePath)+"）")
 	} else {
-		line("")
+		lines = append(lines, "")
 	}
 	rows := height - 5
-	for _, l := range renderColumns(cols, widths, rows, w.color) {
-		// Column lines may contain ANSI; write as-is with clear-to-eol.
-		b.WriteString(l)
-		b.WriteString("\x1b[K\r\n")
-	}
+	lines = append(lines, renderColumns(cols, widths, rows, w.color)...)
 	if w.message != "" {
-		line(w.message)
+		lines = append(lines, sanitizeDisplay(w.message))
+	} else if target, ok := w.currentTarget(); ok {
+		lines = append(lines, "目標："+sanitizeDisplay(target))
 	} else {
-		line("")
+		lines = append(lines, "")
 	}
 	switch {
 	case w.naming:
-		line("←→ 移動游標  Home/End 首尾  Delete 刪字  Enter 確認登記  Esc 取消")
+		lines = append(lines, "←→ 移動游標  Home/End 首尾  Delete 刪字  Enter 確認登記  Esc 取消")
 	case w.focus == paneLeft:
-		line("打字篩選  Enter 跳轉  → 瀏覽此專案  Tab 切欄  Esc 取消")
+		lines = append(lines, "打字篩選  Enter 跳轉  → 瀏覽此專案  Tab 切欄  Esc 取消")
 	case w.focus == paneTree:
-		line("↑↓ 移動  → 展開  ← 收合  Enter 到目錄  a 登記  g 跳轉  Tab 切欄  Esc 取消")
+		lines = append(lines, "↑↓ 移動  → 展開  ← 收合  Enter 到目錄  a 登記  g 跳轉  Tab 切欄  Esc 取消")
 	default:
-		line("↑↓ 選擇  Enter 進入  Backspace 上一層  a 登記  g 跳轉  / 篩選  Tab 切欄  Esc 取消")
+		lines = append(lines, "↑↓ 選擇  Enter 進入  Backspace 上一層  a 登記  g 跳轉  / 篩選  Tab 切欄  Esc 取消")
 	}
-	return b.String()
+	for i := range lines {
+		if !strings.Contains(lines[i], "\x1b[7m") {
+			lines[i] = truncateWidth(lines[i], width)
+		}
+	}
+	return "\x1b[H" + strings.Join(lines, "\x1b[K\r\n") + "\x1b[K"
 }
