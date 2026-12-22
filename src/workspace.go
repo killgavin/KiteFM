@@ -99,6 +99,13 @@ func (w *workspace) children(dir string) []string {
 	if names, ok := w.cache[dir]; ok {
 		return names
 	}
+	if _, failed := w.readErr[dir]; failed {
+		// A failed node is not an empty directory and is not retried
+		// implicitly by render/nodes; only explicit expand/enter retries
+		// via childrenFresh, so the visible tree cannot change under the
+		// cursor between frames (R2-P1-02).
+		return nil
+	}
 	names, err := listDirs(dir)
 	if err != nil {
 		// Do not cache failures as empty directories; allow retry (P2-01).
@@ -115,6 +122,7 @@ func (w *workspace) children(dir string) []string {
 func (w *workspace) childrenFresh(dir string) ([]string, error) {
 	names, err := listDirs(dir)
 	if err != nil {
+		delete(w.cache, dir)
 		w.readErr[dir] = err
 		return nil, err
 	}
@@ -215,14 +223,53 @@ func (w *workspace) clampRight() {
 	}
 }
 
+// selectedRightName returns the highlighted right entry name, if valid.
+func (w *workspace) selectedRightName() (string, bool) {
+	entries := w.rightEntries()
+	if w.rightCur < 0 || w.rightCur >= len(entries) {
+		return "", false
+	}
+	return entries[w.rightCur], true
+}
+
+// relocateRight repositions the right cursor after the current directory's
+// list was refreshed, before redraw: prefer the previously selected name,
+// otherwise clamp visibly now rather than silently at a/g time (R2-P1-01).
+func (w *workspace) relocateRight(prevName string, hadPrev bool) {
+	if hadPrev {
+		for i, e := range w.rightEntries() {
+			if e == prevName {
+				w.rightCur = i
+				return
+			}
+		}
+	}
+	w.clampRight()
+}
+
+// locateRightEntry finds old among entries of parent, tolerating Windows
+// drive-letter case at the virtual root (R2-P2-04).
+func locateRightEntry(entries []string, parent, old string) int {
+	for i, e := range entries {
+		if parent == "" {
+			if samePath(e, old) || strings.EqualFold(e, old) {
+				return i
+			}
+		} else if e == filepath.Base(old) || samePath(filepath.Join(parent, e), old) {
+			return i
+		}
+	}
+	return -1
+}
+
 // rightTarget returns the a/g target and whether it is valid. Only a truly
 // empty directory targets the current directory; filter-no-match, read
 // failure, or an invalid cursor must not silently fall back (P1-01).
 func (w *workspace) rightTarget() (string, bool) {
+	entries := w.rightEntries() // triggers first read; judge error after
 	if _, failed := w.readErr[w.browsePath]; failed {
 		return "", false
 	}
-	entries := w.rightEntries()
 	if len(entries) == 0 {
 		if len(w.rightQuery) > 0 || w.browsePath == "" {
 			return "", false
@@ -276,6 +323,12 @@ func (w *workspace) enterPath(path string) {
 		w.message = fmt.Sprintf("無法進入 %s：%v", path, err)
 		return
 	}
+	oldRoot, oldExpanded := w.root, w.expanded
+	candidate := make(map[string]bool, len(w.expanded)+4)
+	for k, v := range w.expanded {
+		candidate[k] = v
+	}
+	w.expanded = candidate
 	if w.root == "" {
 		// Expand virtual root, the drive root, and every ancestor (P1-02).
 		w.expanded[""] = true
@@ -300,8 +353,10 @@ func (w *workspace) enterPath(path string) {
 	} else {
 		w.setRoot(path)
 	}
-	w.setBrowsePath(path)
 	if !w.moveTreeTo(path) {
+		// Do not leave browsePath/treeCur inconsistent (R2-P1-02).
+		w.root, w.expanded = oldRoot, oldExpanded
+		w.moveTreeTo(w.browsePath)
 		w.message = "樹狀圖無法定位：" + path
 		return
 	}
@@ -315,6 +370,11 @@ func (w *workspace) goParent() {
 		return
 	}
 	old := w.browsePath
+	oldRoot := w.root
+	oldExpanded := make(map[string]bool, len(w.expanded))
+	for k, v := range w.expanded {
+		oldExpanded[k] = v
+	}
 	if w.root != "" && !withinDir(w.root, parent) {
 		// Above the root: lift the root one level.
 		w.root = parent
@@ -325,16 +385,16 @@ func (w *workspace) goParent() {
 		w.root = ""
 		w.expanded[""] = true
 	}
-	w.setBrowsePath(parent)
-	w.moveTreeTo(parent)
+	if !w.moveTreeTo(parent) {
+		w.root, w.expanded = oldRoot, oldExpanded
+		w.moveTreeTo(old)
+		w.message = "樹狀圖無法定位：" + parent
+		return
+	}
 	w.resetRight()
 	// Locate the directory we came from in the right pane (P2-04).
-	base := filepath.Base(old)
-	for i, e := range w.rightEntries() {
-		if e == base || (parent == "" && e == old) {
-			w.rightCur = i
-			break
-		}
+	if i := locateRightEntry(w.rightEntries(), parent, old); i >= 0 {
+		w.rightCur = i
 	}
 	w.message = ""
 }
@@ -420,6 +480,7 @@ func (w *workspace) handleKey(key Key) (action wsAction, project *Project, jumpP
 		if w.focus != paneLeft {
 			w.lastMain = w.focus
 		}
+		w.message = ""
 		return wsNone, nil, ""
 	}
 	if key.Type == KeyRune && key.Ctrl && key.Rune == 'c' {
@@ -483,6 +544,7 @@ func (w *workspace) leftKey(key Key) (wsAction, *Project, string) {
 	matches := w.filteredProjects()
 	if delta, ok := navDelta(key); ok {
 		w.leftCur = moveCursor(w.leftCur, delta, len(matches))
+		w.message = ""
 		return wsNone, nil, ""
 	}
 	switch key.Type {
@@ -490,8 +552,10 @@ func (w *workspace) leftKey(key Key) (wsAction, *Project, string) {
 		return wsCancel, nil, ""
 	case KeyHome:
 		w.leftCur = 0
+		w.message = ""
 	case KeyEnd:
 		w.leftCur = moveCursor(len(matches), 0, len(matches))
+		w.message = ""
 	case KeyEnter, KeyRight:
 		if len(matches) == 0 {
 			return wsNone, nil, ""
@@ -558,6 +622,7 @@ func (w *workspace) treeKey(key Key) (wsAction, *Project, string) {
 	if delta, ok := navDelta(key); ok {
 		w.treeCur = moveCursor(w.treeCur, delta, len(nodes))
 		w.syncTreeCursor()
+		w.message = ""
 		return wsNone, nil, ""
 	}
 	switch key.Type {
@@ -566,9 +631,11 @@ func (w *workspace) treeKey(key Key) (wsAction, *Project, string) {
 	case KeyHome:
 		w.treeCur = 0
 		w.syncTreeCursor()
+		w.message = ""
 	case KeyEnd:
 		w.treeCur = moveCursor(len(nodes), 0, len(nodes))
 		w.syncTreeCursor()
+		w.message = ""
 	case KeyEnter:
 		w.focus = paneRight
 		w.lastMain = paneRight
@@ -577,15 +644,24 @@ func (w *workspace) treeKey(key Key) (wsAction, *Project, string) {
 			return wsNone, nil, ""
 		}
 		path := nodes[w.treeCur].path
-		if !w.expanded[path] {
+		if _, failed := w.readErr[path]; failed || !w.expanded[path] {
+			// Explicit expand (or retry of a failed node) refreshes the
+			// list; relocate selections before redraw (R2-P1-01/02).
+			prevName, hadPrev := w.selectedRightName()
 			if _, err := w.childrenFresh(path); err != nil {
 				w.message = fmt.Sprintf("無法展開 %s：%v", path, err)
 				return wsNone, nil, ""
 			}
 			w.expanded[path] = true
+			w.moveTreeTo(w.browsePath)
+			if path == w.browsePath {
+				w.relocateRight(prevName, hadPrev)
+			}
+			w.message = ""
 		} else if w.treeCur+1 < len(nodes) && nodes[w.treeCur+1].depth > nodes[w.treeCur].depth {
 			w.treeCur++
 			w.syncTreeCursor()
+			w.message = ""
 		}
 	case KeyLeft:
 		if len(nodes) == 0 {
@@ -595,6 +671,7 @@ func (w *workspace) treeKey(key Key) (wsAction, *Project, string) {
 		if w.expanded[path] {
 			delete(w.expanded, path)
 			w.syncTreeCursor()
+			w.message = ""
 		} else {
 			w.goParent()
 		}
@@ -619,10 +696,12 @@ func (w *workspace) treeKey(key Key) (wsAction, *Project, string) {
 }
 
 func (w *workspace) rightKey(key Key) (wsAction, *Project, string) {
-	w.clampRight()
+	// No silent clamp here: an invalid cursor must refuse a/g/Enter
+	// instead of acting on a different, unhighlighted entry (R2-P1-01).
 	entries := w.rightEntries()
 	if delta, ok := navDelta(key); ok {
 		w.rightCur = moveCursor(w.rightCur, delta, len(entries))
+		w.message = ""
 		return wsNone, nil, ""
 	}
 	switch key.Type {
@@ -636,8 +715,10 @@ func (w *workspace) rightKey(key Key) (wsAction, *Project, string) {
 		return wsCancel, nil, ""
 	case KeyHome:
 		w.rightCur = 0
+		w.message = ""
 	case KeyEnd:
 		w.rightCur = moveCursor(len(entries), 0, len(entries))
+		w.message = ""
 	case KeyEnter:
 		if w.rightFilt {
 			// Finish filter editing, keep results and cursor for a/g.
@@ -646,6 +727,8 @@ func (w *workspace) rightKey(key Key) (wsAction, *Project, string) {
 		}
 		if target, ok := w.rightTarget(); ok && len(entries) > 0 {
 			w.enterPath(target)
+		} else if len(entries) > 0 {
+			w.message = "目前選取無效，請重新選擇"
 		}
 	case KeyBackspace:
 		if w.rightFilt {
@@ -760,17 +843,23 @@ func (w *workspace) rightColumn() column {
 	entries := w.rightEntries()
 	var rows []string
 	if len(entries) == 0 {
-		rows = []string{"（沒有子資料夾）"}
+		switch {
+		case w.readErr[w.browsePath] != nil:
+			rows = []string{"（無法讀取此目錄）"}
+		case len(w.rightQuery) > 0:
+			rows = []string{"（篩選無結果）"}
+		default:
+			rows = []string{"（沒有子資料夾）"}
+		}
 	}
 	for _, e := range entries {
 		rows = append(rows, sanitizeDisplay(e))
 	}
 	title := "目錄"
-	if len(w.rightQuery) > 0 {
-		title += " /" + sanitizeDisplay(string(w.rightQuery))
-		if !w.rightFilt {
-			title += "（篩選）"
-		}
+	if w.rightFilt {
+		title += " 輸入篩選 /" + sanitizeDisplay(string(w.rightQuery))
+	} else if len(w.rightQuery) > 0 {
+		title += " /" + sanitizeDisplay(string(w.rightQuery)) + "（篩選）"
 	}
 	return column{title: title, rows: rows, cursor: w.rightCur, focus: w.focus == paneRight}
 }
@@ -826,6 +915,50 @@ func (w *workspace) currentTarget() (string, bool) {
 	return "", false
 }
 
+// windowAroundCursor fits left+"▏"+right into avail display cells,
+// windowing by cell width (not rune count) so the real cursor stays
+// visible for long CJK names (R2-P2-02).
+func windowAroundCursor(left, right string, avail int) string {
+	if avail < 1 {
+		return "▏"
+	}
+	if stringWidth(left)+1+stringWidth(right) <= avail {
+		return left + "▏" + right
+	}
+	leftBudget := (avail - 1) / 2
+	rightBudget := avail - 1 - leftBudget
+	if lw := stringWidth(left); lw < leftBudget {
+		rightBudget += leftBudget - lw
+		leftBudget = lw
+	}
+	if rw := stringWidth(right); rw < rightBudget {
+		leftBudget += rightBudget - rw
+	}
+	// Tail of left within leftBudget cells.
+	lr := []rune(left)
+	start := len(lr)
+	for wdt := 0; start > 0; {
+		rw := runeWidth(lr[start-1])
+		if wdt+rw > leftBudget {
+			break
+		}
+		wdt += rw
+		start--
+	}
+	// Head of right within rightBudget cells.
+	rr := []rune(right)
+	end := 0
+	for wdt := 0; end < len(rr); {
+		rw := runeWidth(rr[end])
+		if wdt+rw > rightBudget {
+			break
+		}
+		wdt += rw
+		end++
+	}
+	return string(lr[start:]) + "▏" + string(rr[:end])
+}
+
 func (w *workspace) render(width, height int) string {
 	if width < 20 || height < 6 {
 		lines := []string{"視窗太小", "需至少 20x6"}
@@ -872,26 +1005,17 @@ func (w *workspace) render(width, height int) string {
 	var lines []string
 	lines = append(lines, "KiteFM  目前瀏覽："+sanitizeDisplay(displayDir(w.browsePath)))
 	if w.naming {
-		// Keep the cursor visible for long names by windowing around it.
-		name := sanitizeDisplay(string(w.name[:w.nameCur])) + "▏" + sanitizeDisplay(string(w.name[w.nameCur:]))
 		prefix := "登記名稱："
+		suffix := "  （" + sanitizeDisplay(w.namePath) + "）"
 		avail := width - stringWidth(prefix)
-		if stringWidth(name) > avail {
-			runes := []rune(name)
-			marker := 0
-			for i, r := range runes {
-				if r == '▏' {
-					marker = i
-					break
-				}
-			}
-			start := marker - avail/2
-			if start < 0 {
-				start = 0
-			}
-			name = truncateWidth(string(runes[start:]), avail)
+		name := windowAroundCursor(
+			sanitizeDisplay(string(w.name[:w.nameCur])),
+			sanitizeDisplay(string(w.name[w.nameCur:])), avail)
+		line := prefix + name
+		if stringWidth(line)+stringWidth(suffix) <= width {
+			line += suffix
 		}
-		lines = append(lines, prefix+name+"  （"+sanitizeDisplay(w.namePath)+"）")
+		lines = append(lines, line)
 	} else {
 		lines = append(lines, "")
 	}
@@ -912,7 +1036,11 @@ func (w *workspace) render(width, height int) string {
 	case w.focus == paneTree:
 		lines = append(lines, "↑↓ 移動  → 展開  ← 收合  Enter 到目錄  a 登記  g 跳轉  Tab 切欄  Esc 取消")
 	default:
-		lines = append(lines, "↑↓ 選擇  Enter 進入  Backspace 上一層  a 登記  g 跳轉  / 篩選  Tab 切欄  Esc 取消")
+		if w.rightFilt {
+			lines = append(lines, "輸入篩選  Enter 完成  Esc 取消")
+		} else {
+			lines = append(lines, "↑↓ 選擇  Enter 進入  Backspace 上一層  a 登記  g 跳轉  / 篩選  Tab 切欄  Esc 取消")
+		}
 	}
 	for i := range lines {
 		if !strings.Contains(lines[i], "\x1b[7m") {

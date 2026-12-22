@@ -269,3 +269,145 @@ func TestReviewRound1Fixes(t *testing.T) {
 		t.Fatalf("retry after failure should succeed: %v", err)
 	}
 }
+
+func TestReviewRound2Fixes(t *testing.T) {
+	root := t.TempDir()
+	for _, d := range []string{"A", "B", "C", filepath.Join("A", "x")} {
+		if err := os.MkdirAll(filepath.Join(root, d), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// R2-P1-01: select C, collapse, external delete B/C, re-expand:
+	// right selection must relocate visibly to A before any a/g.
+	w := newWorkspace(nil, "", true, root, false)
+	w.rightCur = 2 // C
+	w.focus = paneTree
+	w.handleKey(Key{Type: KeyLeft}) // collapse root
+	for _, d := range []string{"B", "C"} {
+		if err := os.RemoveAll(filepath.Join(root, d)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	w.handleKey(Key{Type: KeyRight}) // re-expand, refresh list
+	if w.rightCur != 0 || w.rightEntries()[w.rightCur] != "A" {
+		t.Fatalf("refresh relocate wrong: cur=%d entries=%v", w.rightCur, w.rightEntries())
+	}
+	if target, ok := w.rightTarget(); !ok || target != filepath.Join(root, "A") {
+		t.Fatalf("target after refresh wrong: %s %v", target, ok)
+	}
+	// Invalid cursor refuses g instead of silently clamping to another entry.
+	w.focus = paneRight
+	w.rightCur = 5
+	if action, _, _ := w.handleKey(runeKey('g')); action != wsNone || w.rightCur != 5 {
+		t.Fatalf("g with invalid cursor must refuse without clamp: %v cur=%d", action, w.rightCur)
+	}
+	// R2-P1-02: failed node not implicitly retried by nodes/render.
+	w2 := newWorkspace(nil, "", true, root, false)
+	aPath := filepath.Join(root, "A")
+	w2.expanded[aPath] = true
+	w2.readErr[aPath] = os.ErrPermission
+	delete(w2.cache, aPath)
+	for _, n := range w2.nodes() {
+		if n.path == filepath.Join(aPath, "x") {
+			t.Fatal("failed node must not be retried implicitly")
+		}
+	}
+	_ = w2.render(120, 24)
+	if w2.readErr[aPath] == nil {
+		t.Fatal("render must not clear read error via implicit retry")
+	}
+	// Explicit expand retries and relocates tree cursor to browsePath.
+	w2.focus = paneTree
+	w2.moveTreeTo(aPath)
+	w2.handleKey(Key{Type: KeyRight})
+	if w2.readErr[aPath] != nil {
+		t.Fatal("explicit expand should retry failed node")
+	}
+	if nodes := w2.nodes(); nodes[w2.treeCur].path != w2.browsePath {
+		t.Fatalf("tree cursor desync after retry: %s vs %s", nodes[w2.treeCur].path, w2.browsePath)
+	}
+	// childrenFresh failure drops stale cache; first-read failure is not empty.
+	gone := filepath.Join(root, "gone")
+	w2.cache[gone] = []string{"stale"}
+	if _, err := w2.childrenFresh(gone); err == nil {
+		t.Fatal("childrenFresh on missing dir should fail")
+	}
+	if _, cached := w2.cache[gone]; cached {
+		t.Fatal("failed fresh read must drop stale cache")
+	}
+	w3 := newWorkspace(nil, "", true, root, false)
+	w3.browsePath = filepath.Join(root, "never-read")
+	if _, ok := w3.rightTarget(); ok {
+		t.Fatal("first-read failure must not be judged empty directory")
+	}
+	// enterPath failure keeps browsePath consistent.
+	w3.browsePath = root
+	w3.enterPath(gone)
+	if w3.browsePath != root {
+		t.Fatalf("failed enterPath changed browsePath: %s", w3.browsePath)
+	}
+	// R2-P2-01: filter editing hint with empty query.
+	w4 := newWorkspace(nil, "", true, root, false)
+	w4.handleKey(runeKey('/'))
+	if f := w4.render(120, 24); !strings.Contains(f, "輸入篩選") || !strings.Contains(f, "Enter 完成") {
+		t.Fatal("filter editing hint missing")
+	}
+	// R2-P2-02: long CJK name cursor visible at 20/50 cols, Home/End/middle.
+	for _, width := range []int{20, 50} {
+		for _, cur := range []int{0, 10, 20} {
+			w5 := newWorkspace(nil, "", true, root, false)
+			w5.naming = true
+			w5.name = []rune(strings.Repeat("中", 20))
+			w5.nameCur = cur
+			w5.namePath = root
+			frame := w5.render(width, 10)
+			found := false
+			for _, line := range strings.Split(frame, "\r\n") {
+				if strings.Contains(line, "登記名稱") {
+					found = true
+					if !strings.Contains(line, "▏") {
+						t.Fatalf("cursor not visible width=%d cur=%d: %q", width, cur, line)
+					}
+					if stringWidth(line) > width+2 { // escape prefix allowance
+						t.Fatalf("naming line too wide width=%d: %q", width, line)
+					}
+				}
+			}
+			if !found {
+				t.Fatal("naming line missing")
+			}
+		}
+	}
+	// R2-P2-03: stale message cleared on selection change; empty states.
+	w6 := newWorkspace(nil, "", true, root, false)
+	w6.message = "已登記"
+	w6.handleKey(Key{Type: KeyDown})
+	if w6.message != "" {
+		t.Fatal("selection change should clear stale message")
+	}
+	if f := w6.render(120, 24); !strings.Contains(f, "目標：") {
+		t.Fatal("target line should return after message cleared")
+	}
+	w6.rightQuery = []rune("zzz")
+	if row := w6.rightColumn().rows[0]; !strings.Contains(row, "篩選無結果") {
+		t.Fatalf("filter-empty row wrong: %s", row)
+	}
+	w6.rightQuery = nil
+	w6.readErr[root] = os.ErrPermission
+	delete(w6.cache, root)
+	if row := w6.rightColumn().rows[0]; !strings.Contains(row, "無法讀取") {
+		t.Fatalf("read-failure row wrong: %s", row)
+	}
+	empty := t.TempDir()
+	w7 := newWorkspace(nil, "", true, empty, false)
+	if row := w7.rightColumn().rows[0]; !strings.Contains(row, "沒有子資料夾") {
+		t.Fatalf("true-empty row wrong: %s", row)
+	}
+	// R2-P2-04: drive-letter case-insensitive locate at virtual root.
+	if i := locateRightEntry([]string{`C:\`, `D:\`}, "", `d:\`); i != 1 {
+		t.Fatalf("drive locate case wrong: %d", i)
+	}
+	if i := locateRightEntry([]string{"a1", "a2"}, root, filepath.Join(root, "a2")); i != 1 {
+		t.Fatalf("origin locate wrong: %d", i)
+	}
+}
