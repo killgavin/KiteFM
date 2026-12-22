@@ -639,6 +639,7 @@ func (w *workspace) treeKey(key Key) (wsAction, *Project, string) {
 	case KeyEnter:
 		w.focus = paneRight
 		w.lastMain = paneRight
+		w.message = ""
 	case KeyRight:
 		if len(nodes) == 0 {
 			return wsNone, nil, ""
@@ -710,6 +711,7 @@ func (w *workspace) rightKey(key Key) (wsAction, *Project, string) {
 			w.rightFilt = false
 			w.rightQuery = nil
 			w.rightCur = 0
+			w.message = ""
 			return wsNone, nil, ""
 		}
 		return wsCancel, nil, ""

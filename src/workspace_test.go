@@ -411,3 +411,24 @@ func TestReviewRound2Fixes(t *testing.T) {
 		t.Fatalf("origin locate wrong: %d", i)
 	}
 }
+
+func TestStaleMessageClearedOnFilterCancelAndTreeEnter(t *testing.T) {
+	root := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(root, "sub"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	w := newWorkspace(nil, "", true, root, false)
+	w.message = "舊錯誤"
+	w.rightFilt = true
+	w.rightQuery = []rune("sub")
+	w.handleKey(Key{Type: KeyEscape})
+	if w.message != "" {
+		t.Fatalf("filter cancel kept stale message %q", w.message)
+	}
+	w.message = "舊錯誤"
+	w.focus = paneTree
+	w.handleKey(Key{Type: KeyEnter})
+	if w.message != "" || w.focus != paneRight {
+		t.Fatalf("tree enter kept stale message %q focus=%v", w.message, w.focus)
+	}
+}
