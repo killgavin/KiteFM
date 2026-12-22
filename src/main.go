@@ -6,24 +6,23 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"time"
 )
 
-var version = "0.2.0"
+var version = "0.3.0-dev"
 
 func main() {
 	var (
-		configFlag  = flag.String("config", "", "設定檔路徑")
-		portable    = flag.Bool("portable", false, "設定放在執行檔旁")
+		configFlag  = flag.String("config", "", "設定檔路徑（projects.json 放在同目錄）")
+		portable    = flag.Bool("portable", false, "設定與 projects.json 放在執行檔旁")
 		noColor     = flag.Bool("no-color", false, "停用顏色")
-		cwdFile     = flag.String("cwd-file", "", "離開時把最後目錄寫到此檔案（供 shell wrapper 使用）")
-		listPath    = flag.String("list", "", "非互動模式：列出指定目錄後離開")
+		cwdFile     = flag.String("cwd-file", "", "跳轉時把目標目錄寫到此檔案（供 shell wrapper 使用）")
+		filesMode   = flag.Bool("files", false, "舊版檔案總管（試用期保留）")
+		listPath    = flag.String("list", "", "舊版非互動模式：列出指定目錄後離開")
 		showVersion = flag.Bool("version", false, "顯示版本")
 	)
 	flag.Usage = func() {
-		fmt.Fprintf(os.Stderr, "KiteFM %s — command line 檔案總管\n\n", version)
-		fmt.Fprintf(os.Stderr, "用法：kitefm [選項] [起始目錄]\n\n選項：\n")
-		flag.PrintDefaults()
-		fmt.Fprintf(os.Stderr, "\n操作：方向鍵移動、Enter 開啟、Tab 切換、? 說明、q 離開、Q 離開並切到游標目錄\n")
+		fmt.Fprint(os.Stderr, projectUsage)
 	}
 	flag.Parse()
 
@@ -36,22 +35,96 @@ func main() {
 	if err != nil {
 		fatal(err)
 	}
-	cfg, err := loadConfig(configPath)
-	if err != nil {
-		fmt.Fprintf(os.Stderr, "設定檔讀取失敗，使用預設值：%v\n", err)
-		cfg = defaultConfig()
+	args := flag.Args()
+
+	// 舊版檔案總管：試用期保留在 --files 後面，預設體驗已改為專案跳轉。
+	if *filesMode || *listPath != "" {
+		runLegacy(configPath, *listPath, args, *noColor, *cwdFile)
+		return
 	}
 
-	if *listPath != "" {
-		if err := runList(*listPath, cfg); err != nil {
+	storePath := projectsPath(configPath)
+	cwd := mustGetwd()
+
+	if len(args) > 0 && strings.EqualFold(args[0], "upgrade") {
+		if err := runUpgrade(args[1:], os.Stdout); err != nil {
 			fatal(err)
 		}
 		return
 	}
 
+	if len(args) > 0 && isProjectSubcommand(args[0]) {
+		if err := runProjectCommand(args, storePath, cwd, os.Stdout); err != nil {
+			fatal(err)
+		}
+		return
+	}
+
+	// 專案跳轉：無關鍵字開清單；唯一符合直接跳；多個符合開清單篩選。
+	keyword := strings.Join(args, " ")
+	store, err := loadProjects(storePath)
+	if err != nil {
+		fatal(err)
+	}
+	var selected *Project
+	if keyword != "" {
+		if proj, _ := resolveKeyword(store.Projects, keyword); proj != nil {
+			selected = proj
+		}
+	}
+	if selected == nil {
+		if !isTerminal(os.Stdin) || !isTerminal(os.Stdout) {
+			matches := matchProjects(store.Projects, keyword)
+			if len(matches) == 0 {
+				fatal(fmt.Errorf("沒有符合「%s」的專案；用 kitefm list 查看已登記專案", keyword))
+			}
+			var names []string
+			for _, p := range matches {
+				names = append(names, p.Name)
+			}
+			fatal(fmt.Errorf("「%s」符合多個專案：%s", keyword, strings.Join(names, "、")))
+		}
+		proj, err := runPicker(store.Projects, keyword, colorEnabled(*noColor))
+		if err != nil {
+			fatal(err)
+		}
+		selected = proj
+	}
+	if selected == nil {
+		return // 使用者取消，留在原目錄
+	}
+	if !projectExists(*selected) {
+		fatal(fmt.Errorf("專案「%s」的路徑不存在：%s（搬家後用 kitefm update %s 更新）", selected.Name, selected.Path, selected.Name))
+	}
+	touchProject(&store, selected.Name, time.Now())
+	if err := saveProjects(storePath, store); err != nil {
+		fmt.Fprintf(os.Stderr, "kitefm: 記錄最近使用時間失敗：%v\n", err)
+	}
+	if *cwdFile != "" {
+		if err := os.WriteFile(*cwdFile, []byte(selected.Path+"\n"), 0o600); err != nil {
+			fatal(err)
+		}
+		return
+	}
+	// 沒有 wrapper 時子程式無法改變父 shell 目錄，印出指令供貼上執行。
+	fmt.Printf("Set-Location '%s'\n", strings.ReplaceAll(selected.Path, "'", "''"))
+}
+
+func runLegacy(configPath, listPath string, args []string, noColor bool, cwdFile string) {
+	cfg, err := loadConfig(configPath)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "設定檔讀取失敗，使用預設值：%v\n", err)
+		cfg = defaultConfig()
+	}
+	if listPath != "" {
+		if err := runList(listPath, cfg); err != nil {
+			fatal(err)
+		}
+		return
+	}
 	start := ""
-	if flag.NArg() > 0 {
-		start = flag.Arg(0)
+	if len(args) > 0 {
+		start = args[0]
 	} else if cfg.RestoreLast && cfg.LastPath != "" {
 		if st, err := os.Stat(cfg.LastPath); err == nil && st.IsDir() {
 			start = cfg.LastPath
@@ -65,20 +138,17 @@ func main() {
 		fatal(err)
 	}
 	if st, err := os.Stat(abs); err != nil || !st.IsDir() {
-		// If a file was passed, start in its directory.
 		if err == nil && !st.IsDir() {
 			abs = filepath.Dir(abs)
 		} else {
 			fatal(fmt.Errorf("起始目錄不存在：%s", abs))
 		}
 	}
-
-	app := NewApp(cfg, configPath, abs, colorEnabled(*noColor), *cwdFile)
+	app := NewApp(cfg, configPath, abs, colorEnabled(noColor), cwdFile)
 	if err := app.Run(); err != nil {
 		fatal(err)
 	}
-	if app.exitDir != "" && *cwdFile == "" {
-		// 沒有 wrapper 時子程式無法改變父 shell 目錄，印出指令供貼上執行。
+	if app.exitDir != "" && cwdFile == "" {
 		fmt.Printf("Set-Location '%s'\n", strings.ReplaceAll(app.exitDir, "'", "''"))
 	}
 }

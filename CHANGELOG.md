@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- 新增手動更新 `kitefm upgrade [--check]`：查 GitHub 最新 Release，驗證 SHA-256 後替換執行檔，失敗退回舊版，開發版不降版；平常不連網、不自動檢查，wrapper 不跟著更新。
+- 舊版檔案總管（`--files`）改為預設顯示隱藏資料夾，`.` 仍可切換；舊設定檔的 `show_hidden=false` 視為舊預設，載入時一次性遷移為顯示，之後使用者的切換選擇照常保存。
+- 功能瘦身（0.3.0-dev）：預設改為專案目錄跳轉。`kitefm` 開專案清單篩選、`kitefm <關鍵字>` 唯一符合直接跳，`add/list/update/remove/check` 管理登記，資料存獨立 `projects.json`（名稱、路徑、最近使用時間）。舊版檔案總管退到 `kitefm --files`，試用期保留、確認不需要後移除。
 - `scripts/kitefm.cmd` 移除括號區塊，避免 `%KITEFM_DIR%` 在 `set /p` 執行前就被展開成空值、造成 `cd` 語法錯誤。
 - `scripts/kitefm.cmd`／`kitefm.ps1` 註解改純 ASCII、`.cmd` 改 CRLF 換行並加 `.gitattributes` 固定，避免 cmd 以 Big5 解析 UTF-8 中文註解造成亂碼與批次解析錯誤。
 - cmd wrapper 改呼叫 `kitefm-bin.exe`，避免與 `kitefm.cmd` 同名時 cmd 依 PATHEXT 先跑 exe、wrapper 不被呼叫，`Q` 熱鍵在 cmd 也能自動切換目錄。

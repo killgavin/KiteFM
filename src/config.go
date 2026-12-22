@@ -14,18 +14,24 @@ type Favorite struct {
 }
 
 type Config struct {
-	Favorites   []Favorite `json:"favorites"`
-	Recent      []string   `json:"recent"`
-	LastPath    string     `json:"last_path"`
-	ShowHidden  bool       `json:"show_hidden"`
-	Sort        string     `json:"sort"`
-	SortDesc    bool       `json:"sort_desc"`
-	Preview     bool       `json:"preview"`
-	RestoreLast bool       `json:"restore_last"`
+	Favorites  []Favorite `json:"favorites"`
+	Recent     []string   `json:"recent"`
+	LastPath   string     `json:"last_path"`
+	ShowHidden bool       `json:"show_hidden"`
+	// ShowHiddenSet marks that show_hidden was written under the
+	// default-on behavior (2026-12-22). Configs written before that have
+	// show_hidden=false as the old default, not as a user choice, so they
+	// are migrated to true once on load; after that the user's toggle
+	// choice persists as-is.
+	ShowHiddenSet bool   `json:"show_hidden_set,omitempty"`
+	Sort          string `json:"sort"`
+	SortDesc      bool   `json:"sort_desc"`
+	Preview       bool   `json:"preview"`
+	RestoreLast   bool   `json:"restore_last"`
 }
 
 func defaultConfig() Config {
-	cfg := Config{Sort: "name", RestoreLast: true}
+	cfg := Config{Sort: "name", RestoreLast: true, ShowHidden: true, ShowHiddenSet: true}
 	home, err := os.UserHomeDir()
 	if err != nil || home == "" {
 		return cfg
@@ -88,6 +94,10 @@ func loadConfig(path string) (Config, error) {
 	}
 	if loaded.Sort == "" {
 		loaded.Sort = "name"
+	}
+	if !loaded.ShowHiddenSet {
+		loaded.ShowHidden = true
+		loaded.ShowHiddenSet = true
 	}
 	loaded.Favorites = cleanFavorites(loaded.Favorites)
 	loaded.Recent = cleanPaths(loaded.Recent, 20)
