@@ -18,6 +18,7 @@
 cd E:\MyProjects\DreamStory
 kitefm add                 # 登記目前資料夾，名稱預設用資料夾名
 kitefm add DreamStory      # 或自己命名
+kitefm browse             三欄畫面瀏覽（左登記/中樹/右目錄）：Tab 切欄、a 登記、g 跳轉
 kitefm add KiteFM E:\MyProjects\KiteFM
 
 kitefm                     # 開專案清單，輸入關鍵字篩選，Enter 跳轉，Esc 取消

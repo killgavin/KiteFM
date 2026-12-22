@@ -28,7 +28,7 @@ type projectStore struct {
 // reservedNames cannot be project names because they are subcommands.
 var reservedNames = map[string]bool{
 	"add": true, "list": true, "update": true, "remove": true,
-	"check": true, "help": true, "files": true, "upgrade": true,
+	"check": true, "help": true, "files": true, "upgrade": true, "browse": true,
 }
 
 func projectsPath(configPath string) string {
@@ -483,7 +483,8 @@ func runProjectCommandLocked(cmd string, rest []string, storePath, cwd string, o
 const projectUsage = `KiteFM — 專案目錄跳轉
 
 用法：
-  kitefm                    開專案清單，輸入關鍵字篩選，Enter 跳轉，Esc 取消
+  kitefm                    開三欄畫面（左登記/中樹/右目錄），打字篩選，Enter 跳轉，Tab 切欄，Esc 取消
+  kitefm browse             同三欄畫面，以目前資料夾為起點瀏覽
   kitefm <關鍵字>           唯一符合直接跳；多個符合開清單選
   kitefm add [名稱] [路徑]  登記專案（省略名稱用資料夾名，省略路徑用目前資料夾）
   kitefm list               列出已登記專案

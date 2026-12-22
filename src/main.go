@@ -61,6 +61,10 @@ func main() {
 	}
 
 	// 專案跳轉：無關鍵字開清單；唯一符合直接跳；多個符合開清單篩選。
+	startBrowse := len(args) > 0 && strings.EqualFold(args[0], "browse")
+	if startBrowse {
+		args = args[1:]
+	}
 	keyword := strings.Join(args, " ")
 	store, err := loadProjects(storePath)
 	if err != nil {
@@ -74,6 +78,9 @@ func main() {
 	}
 	if selected == nil {
 		if !isTerminal(os.Stdin) || !isTerminal(os.Stdout) {
+			if startBrowse {
+				fatal(fmt.Errorf("資料夾瀏覽需要在互動終端機中執行"))
+			}
 			matches := matchProjects(store.Projects, keyword)
 			if len(matches) == 0 {
 				fatal(fmt.Errorf("沒有符合「%s」的專案；用 kitefm list 查看已登記專案", keyword))
@@ -84,11 +91,46 @@ func main() {
 			}
 			fatal(fmt.Errorf("「%s」符合多個專案：%s", keyword, strings.Join(names, "、")))
 		}
-		proj, err := runPicker(store.Projects, keyword, colorEnabled(*noColor))
+		browseStart := cwd
+		if st, err := os.Stat(browseStart); err != nil || !st.IsDir() {
+			if home, err := os.UserHomeDir(); err == nil {
+				browseStart = home
+			}
+		}
+		register := func(name, path string) ([]Project, error) {
+			var refreshed []Project
+			err := withProjectsLock(storePath, func() error {
+				latest, err := loadProjects(storePath)
+				if err != nil {
+					return err
+				}
+				if _, err := addProject(&latest, name, path); err != nil {
+					return err
+				}
+				if err := saveProjects(storePath, latest); err != nil {
+					return err
+				}
+				refreshed = latest.Projects
+				return nil
+			})
+			return refreshed, err
+		}
+		result, err := runPicker(store.Projects, keyword, startBrowse, browseStart, register, colorEnabled(*noColor))
 		if err != nil {
 			fatal(err)
 		}
-		selected = proj
+		if result.jumpPath != "" {
+			// 從資料夾瀏覽直接跳轉（未登記也可以）。
+			if *cwdFile != "" {
+				if err := os.WriteFile(*cwdFile, []byte(result.jumpPath+"\n"), 0o600); err != nil {
+					fatal(err)
+				}
+				return
+			}
+			fmt.Printf("Set-Location -LiteralPath '%s'\n", strings.ReplaceAll(result.jumpPath, "'", "''"))
+			return
+		}
+		selected = result.project
 	}
 	if selected == nil {
 		return // 使用者取消，留在原目錄

@@ -3,194 +3,28 @@ package main
 import (
 	"fmt"
 	"os"
-	"strings"
 	"time"
 )
 
-// picker is the project selection list: type to filter, Enter to jump,
-// Esc to cancel and stay where you are. It deliberately has no editing or
-// file operations; registration is done with kitefm add/update/remove.
-type picker struct {
-	projects []Project
-	query    []rune
-	cursor   int
-	message  string
-	color    bool
+// pickerResult is what a picker/browse session ended with: a registered
+// project to jump to, a raw folder path to jump to, or neither (cancel).
+type pickerResult struct {
+	project  *Project
+	jumpPath string
 }
 
-func newPicker(projects []Project, initialQuery string, color bool) *picker {
-	return &picker{projects: projects, query: []rune(initialQuery), color: color}
-}
+// registerFunc registers name/path and returns the refreshed project list.
+type registerFunc func(name, path string) ([]Project, error)
 
-func (p *picker) filtered() []Project {
-	return matchProjects(p.projects, string(p.query))
-}
-
-// handleKey applies one key. done=true means the picker should close;
-// selected is non-nil when the user chose a project to jump to.
-func (p *picker) handleKey(key Key) (done bool, selected *Project) {
-	matches := p.filtered()
-	switch key.Type {
-	case KeyEscape:
-		return true, nil
-	case KeyEnter:
-		if len(matches) == 0 {
-			return false, nil
-		}
-		proj := matches[p.cursor]
-		if !projectExists(proj) {
-			p.message = fmt.Sprintf("路徑不存在：%s（搬家後用 kitefm update %s 更新）", proj.Path, proj.Name)
-			return false, nil
-		}
-		return true, &proj
-	case KeyUp:
-		if p.cursor > 0 {
-			p.cursor--
-		}
-	case KeyDown:
-		if p.cursor < len(matches)-1 {
-			p.cursor++
-		}
-	case KeyPageUp:
-		p.cursor -= 10
-		if p.cursor < 0 {
-			p.cursor = 0
-		}
-	case KeyPageDown:
-		p.cursor += 10
-		if p.cursor > len(matches)-1 {
-			p.cursor = len(matches) - 1
-		}
-		if p.cursor < 0 {
-			p.cursor = 0
-		}
-	case KeyHome:
-		p.cursor = 0
-	case KeyEnd:
-		if len(matches) > 0 {
-			p.cursor = len(matches) - 1
-		}
-	case KeyBackspace:
-		if len(p.query) > 0 {
-			p.query = p.query[:len(p.query)-1]
-			p.cursor = 0
-			p.message = ""
-		}
-	case KeyPaste:
-		for _, r := range key.Text {
-			if r >= 0x20 && r != 0x7f {
-				p.query = append(p.query, r)
-			}
-		}
-		p.cursor = 0
-		p.message = ""
-	case KeyRune:
-		if key.Ctrl {
-			switch key.Rune {
-			case 'c':
-				return true, nil
-			case 'u':
-				p.query = nil
-				p.cursor = 0
-				p.message = ""
-			}
-			return false, nil
-		}
-		if key.Alt {
-			return false, nil
-		}
-		p.query = append(p.query, key.Rune)
-		p.cursor = 0
-		p.message = ""
-	}
-	return false, nil
-}
-
-// render draws the whole picker as one frame. Kept separate from the
-// terminal loop so tests can assert what the user actually sees.
-func (p *picker) render(width, height int) string {
-	if width < 20 {
-		width = 20
-	}
-	if height < 6 {
-		height = 6
-	}
-	matches := p.filtered()
-	nameWidth := 0
-	for _, proj := range matches {
-		if w := stringWidth(proj.Name); w > nameWidth {
-			nameWidth = w
-		}
-	}
-	if nameWidth > 28 {
-		nameWidth = 28
-	}
-
-	var b strings.Builder
-	b.WriteString("\x1b[H")
-	line := func(s string) {
-		b.WriteString(truncateWidth(s, width))
-		b.WriteString("\x1b[K\r\n")
-	}
-	line("KiteFM 專案跳轉")
-	line("> " + string(p.query))
-
-	rows := height - 4
-	start := 0
-	if p.cursor >= rows {
-		start = p.cursor - rows + 1
-	}
-	if len(matches) == 0 {
-		if len(p.projects) == 0 {
-			line("  尚無登記專案。在專案資料夾執行 kitefm add 即可登記。")
-		} else {
-			line("  沒有符合的專案，Backspace 修改關鍵字。")
-		}
-		for i := 1; i < rows; i++ {
-			line("")
-		}
-	} else {
-		for i := 0; i < rows; i++ {
-			idx := start + i
-			if idx >= len(matches) {
-				line("")
-				continue
-			}
-			proj := matches[idx]
-			marker := "  "
-			if idx == p.cursor {
-				marker = "> "
-			}
-			missing := ""
-			if !projectExists(proj) {
-				missing = "  [不存在]"
-			}
-			text := marker + padWidth(sanitizeDisplay(proj.Name), nameWidth) + "  " + sanitizeDisplay(proj.Path) + missing
-			if idx == p.cursor && p.color {
-				text = "\x1b[7m" + truncateWidth(text, width) + "\x1b[0m"
-				b.WriteString(text)
-				b.WriteString("\x1b[K\r\n")
-			} else {
-				line(text)
-			}
-		}
-	}
-	if p.message != "" {
-		line(p.message)
-	} else {
-		line("")
-	}
-	line("↑↓ 選擇  Enter 跳轉  Esc 取消  輸入關鍵字篩選")
-	return b.String()
-}
-
-func runPicker(projects []Project, initialQuery string, color bool) (*Project, error) {
+// runPicker runs the project list, with Tab switching to the folder
+// browser and back. startBrowse opens directly in the browser.
+func runPicker(projects []Project, initialQuery string, startBrowse bool, browseStart string, register registerFunc, color bool) (pickerResult, error) {
 	if !isTerminal(os.Stdin) || !isTerminal(os.Stdout) {
-		return nil, fmt.Errorf("需要在互動終端機中選擇專案（或用 kitefm list 查看、kitefm <關鍵字> 直接跳）")
+		return pickerResult{}, fmt.Errorf("需要在互動終端機中選擇專案（或用 kitefm list 查看、kitefm <關鍵字> 直接跳）")
 	}
 	restore, err := enableRawMode()
 	if err != nil {
-		return nil, fmt.Errorf("無法切換終端機模式：%w", err)
+		return pickerResult{}, fmt.Errorf("無法切換終端機模式：%w", err)
 	}
 	fmt.Fprint(os.Stdout, "\x1b[?1049h\x1b[?25l\x1b[?2004h\x1b[2J")
 	defer func() {
@@ -215,14 +49,35 @@ func runPicker(projects []Project, initialQuery string, color bool) (*Project, e
 		}
 	}()
 
-	p := newPicker(projects, initialQuery, color)
+	w := newWorkspace(projects, initialQuery, startBrowse, browseStart, color)
 	var parser keyParser
 	draw := func() {
-		w, h, err := terminalSize()
-		if err != nil || w <= 0 || h <= 0 {
-			w, h = 80, 24
+		wd, h, err := terminalSize()
+		if err != nil || wd <= 0 || h <= 0 {
+			wd, h = 80, 24
 		}
-		fmt.Fprint(os.Stdout, p.render(w, h))
+		fmt.Fprint(os.Stdout, w.render(wd, h))
+	}
+	// handle returns (result, finished).
+	handle := func(key Key) (pickerResult, bool) {
+		action, project, jumpPath := w.handleKey(key)
+		switch action {
+		case wsCancel:
+			return pickerResult{}, true
+		case wsJumpProject:
+			return pickerResult{project: project}, true
+		case wsJumpPath:
+			return pickerResult{jumpPath: jumpPath}, true
+		case wsRegister:
+			refreshed, err := register(string(w.name), w.namePath)
+			if err != nil {
+				w.message = err.Error()
+			} else {
+				w.projects = refreshed
+				w.message = "已登記：" + string(w.name)
+			}
+		}
+		return pickerResult{}, false
 	}
 	draw()
 	ticker := time.NewTicker(50 * time.Millisecond)
@@ -232,25 +87,25 @@ func runPicker(projects []Project, initialQuery string, color bool) (*Project, e
 		select {
 		case chunk := <-rawChan:
 			if chunk == nil {
-				return nil, nil
+				return pickerResult{}, nil
 			}
 			for _, key := range parser.feed(chunk) {
-				if done, selected := p.handleKey(key); done {
-					return selected, nil
+				if result, finished := handle(key); finished {
+					return result, nil
 				}
 			}
 			draw()
 		case <-ticker.C:
 			if !parser.pendingAt.IsZero() && time.Since(parser.pendingAt) > 40*time.Millisecond {
 				for _, key := range parser.flushEscape() {
-					if done, selected := p.handleKey(key); done {
-						return selected, nil
+					if result, finished := handle(key); finished {
+						return result, nil
 					}
 				}
 				draw()
 			}
-			if w, h, err := terminalSize(); err == nil && (w != lastW || h != lastH) {
-				lastW, lastH = w, h
+			if wd, h, err := terminalSize(); err == nil && (wd != lastW || h != lastH) {
+				lastW, lastH = wd, h
 				draw()
 			}
 		}
