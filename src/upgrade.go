@@ -81,16 +81,24 @@ func (u *upgrader) run(checkOnly bool) error {
 		// One upgrade at a time per executable: a second process waits,
 		// then re-checks versions below instead of overwriting a newer
 		// binary with the one it downloaded earlier.
-		release, err := acquireFileLock(u.exePath+".upgrade.lock", 3*time.Minute, 10*time.Minute)
+		release, err := acquireFileLock(u.exePath+".upgrade.lock", 3*time.Minute)
 		if err != nil {
 			return err
 		}
 		defer release()
-		if onDisk, err := binaryVersion(u.exePath); err == nil {
-			if cmp, cerr := compareVersions(onDisk, u.currentVersion); cerr == nil && cmp > 0 {
-				fmt.Fprintf(u.out, "已由另一個程序更新到 v%s，不重複更新。\n", onDisk)
-				return nil
-			}
+		// Fail closed: if the on-disk version cannot be confirmed, do
+		// not risk overwriting a newer binary with an older download.
+		onDisk, err := binaryVersion(u.exePath)
+		if err != nil {
+			return fmt.Errorf("無法確認目前執行檔版本，已中止更新、現有執行檔未動：%w", err)
+		}
+		cmp, err := compareVersions(onDisk, u.currentVersion)
+		if err != nil {
+			return fmt.Errorf("無法解析目前執行檔版本 %q，已中止更新、現有執行檔未動", onDisk)
+		}
+		if cmp > 0 {
+			fmt.Fprintf(u.out, "已由另一個程序更新到 v%s，不重複更新。\n", onDisk)
+			return nil
 		}
 	}
 	rel, err := u.fetchLatest()

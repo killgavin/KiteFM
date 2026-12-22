@@ -9,11 +9,12 @@ import (
 )
 
 // acquireFileLock takes a cross-process lock by creating lockPath
-// exclusively. It retries until timeout; a lock file older than staleAfter
-// is treated as abandoned (holder crashed) and taken over. The returned
-// release function removes the lock file. This is a best-effort guard for
-// short read-modify-write sections, not a distributed lock.
-func acquireFileLock(lockPath string, timeout, staleAfter time.Duration) (func(), error) {
+// exclusively, retrying until timeout. There is deliberately no stale
+// takeover: checking mtime and then removing the path races with other
+// waiters and can break mutual exclusion. If a holder crashed and left the
+// lock behind, the timeout error names the lock file so the user can
+// remove it manually after confirming no other kitefm is running.
+func acquireFileLock(lockPath string, timeout time.Duration) (func(), error) {
 	if err := os.MkdirAll(filepath.Dir(lockPath), 0o700); err != nil {
 		return nil, err
 	}
@@ -28,12 +29,8 @@ func acquireFileLock(lockPath string, timeout, staleAfter time.Duration) (func()
 		if !errors.Is(err, os.ErrExist) {
 			return nil, err
 		}
-		if st, serr := os.Stat(lockPath); serr == nil && time.Since(st.ModTime()) > staleAfter {
-			_ = os.Remove(lockPath)
-			continue
-		}
 		if time.Now().After(deadline) {
-			return nil, fmt.Errorf("等待鎖逾時（%s），可能有另一個 kitefm 正在操作", lockPath)
+			return nil, fmt.Errorf("等待鎖逾時：%s。若確認沒有其他 kitefm 正在操作，可手動刪除這個鎖檔後重試", lockPath)
 		}
 		time.Sleep(50 * time.Millisecond)
 	}

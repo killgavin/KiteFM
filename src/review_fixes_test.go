@@ -38,7 +38,7 @@ func TestConfirmAndTouchPreservesOtherTerminalsChanges(t *testing.T) {
 		t.Fatal(err)
 	}
 	// Selecting A from the stale snapshot must keep B.
-	if err := confirmAndTouch(storePath, Project{Name: "A", Path: projA}, time.Now()); err != nil {
+	if _, err := confirmAndTouch(storePath, Project{Name: "A", Path: projA}, time.Now()); err != nil {
 		t.Fatal(err)
 	}
 	got, err := loadProjects(storePath)
@@ -52,7 +52,7 @@ func TestConfirmAndTouchPreservesOtherTerminalsChanges(t *testing.T) {
 	if err := saveProjects(storePath, got); err != nil {
 		t.Fatal(err)
 	}
-	if err := confirmAndTouch(storePath, Project{Name: "A", Path: projA}, time.Now()); err == nil {
+	if _, err := confirmAndTouch(storePath, Project{Name: "A", Path: projA}, time.Now()); err == nil {
 		t.Fatal("confirming a removed project should fail")
 	}
 }
@@ -79,45 +79,61 @@ func TestProjectsSizeLimitAndPathRules(t *testing.T) {
 	if _, err := loadProjects(storePath); err == nil {
 		t.Fatal("relative path should be rejected")
 	}
-	// Oversized save is refused and leaves the old file intact.
+	// Oversized save is refused and leaves the old file intact; oversized
+	// load is refused too. Entries must differ or dedupe shrinks the file.
 	big := projectStore{}
 	for i := 0; i < 20000; i++ {
 		big.Projects = append(big.Projects, Project{
-			Name: strings.Repeat("n", 40) + string(rune('a'+i%26)) + strings.Repeat("x", i%97),
-			Path: filepath.Join(dir, strings.Repeat("p", 60)),
+			Name: "proj-" + strings.Repeat("n", 30) + "-" + string(rune('a'+i%26)) + strings.Repeat("x", i%89) + "-" + strings.TrimSpace(strings.Repeat("y ", i%7)),
+			Path: filepath.Join(dir, "p"+strings.Repeat("p", 40)+"-"+strings.Repeat("z", i%83)+"-"+string(rune('a'+(i/26)%26))+string(rune('a'+i%26))),
 		})
 	}
+	// Guarantee uniqueness regardless of the patterns above.
+	seen := map[string]bool{}
+	uniq := big.Projects[:0]
+	for i, p := range big.Projects {
+		p.Name = p.Name + "-" + strings.Repeat("q", i%13) + "-" + string(rune(0x4e00+i))
+		p.Path = p.Path + "-" + string(rune(0x4e00+i))
+		if seen[p.Name] {
+			continue
+		}
+		seen[p.Name] = true
+		uniq = append(uniq, p)
+	}
+	big.Projects = uniq
 	before, _ := os.ReadFile(storePath)
 	if err := saveProjects(storePath, big); err == nil {
-		// Dedupe may have shrunk it under the limit; only fail if it wrote
-		// something loadProjects then refuses.
-		if _, err := loadProjects(storePath); err != nil {
-			t.Fatalf("save wrote a file load refuses: %v", err)
-		}
-	} else {
-		after, _ := os.ReadFile(storePath)
-		if string(before) != string(after) {
-			t.Fatal("refused oversized save modified the old file")
-		}
+		t.Fatal("oversized save should be refused")
+	}
+	after, _ := os.ReadFile(storePath)
+	if string(before) != string(after) {
+		t.Fatal("refused oversized save modified the old file")
+	}
+	if err := os.WriteFile(storePath, []byte(strings.Repeat(" ", maxProjectsBytes+1)), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := loadProjects(storePath); err == nil {
+		t.Fatal("oversized load should be refused")
 	}
 }
 
-func TestFileLockContentionAndStaleTakeover(t *testing.T) {
+func TestFileLockContentionAndLeftoverLock(t *testing.T) {
 	lockPath := filepath.Join(t.TempDir(), "x.lock")
-	release, err := acquireFileLock(lockPath, time.Second, time.Minute)
+	release, err := acquireFileLock(lockPath, time.Second)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := acquireFileLock(lockPath, 150*time.Millisecond, time.Minute); err == nil {
+	if _, err := acquireFileLock(lockPath, 150*time.Millisecond); err == nil {
 		t.Fatal("second acquire should time out while held")
 	}
 	release()
-	release2, err := acquireFileLock(lockPath, time.Second, time.Minute)
+	release2, err := acquireFileLock(lockPath, time.Second)
 	if err != nil {
 		t.Fatal(err)
 	}
 	release2()
-	// Stale lock (holder crashed) is taken over.
+	// A leftover lock is NOT auto-taken over (that races); it times out
+	// with instructions instead.
 	if err := os.WriteFile(lockPath, []byte("999999\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -125,11 +141,11 @@ func TestFileLockContentionAndStaleTakeover(t *testing.T) {
 	if err := os.Chtimes(lockPath, old, old); err != nil {
 		t.Fatal(err)
 	}
-	release3, err := acquireFileLock(lockPath, time.Second, time.Minute)
-	if err != nil {
-		t.Fatalf("stale lock takeover failed: %v", err)
+	if _, err := acquireFileLock(lockPath, 150*time.Millisecond); err == nil {
+		t.Fatal("leftover lock should not be auto-taken over")
+	} else if !strings.Contains(err.Error(), lockPath) {
+		t.Fatalf("timeout error should name the lock file: %v", err)
 	}
-	release3()
 }
 
 func TestUpgradeRedirectTrustBoundary(t *testing.T) {
@@ -166,6 +182,13 @@ func TestUnterminatedPasteTimesOutAndCtrlCWorks(t *testing.T) {
 	if !p.pasting {
 		t.Fatal("parser should be in paste mode")
 	}
+	// Simulate the ticker: 500ms flush must not drop the paste or clear
+	// the state the 2s timeout depends on.
+	p.pasteAt = time.Now().Add(-600 * time.Millisecond)
+	p.pendingAt = time.Now().Add(-600 * time.Millisecond)
+	if keys := p.flushEscape(); len(keys) != 0 || !p.pasting {
+		t.Fatalf("500ms flush disturbed paste: keys=%+v pasting=%v", keys, p.pasting)
+	}
 	p.pasteAt = time.Now().Add(-3 * time.Second)
 	keys := p.flushEscape()
 	if p.pasting {
@@ -177,5 +200,53 @@ func TestUnterminatedPasteTimesOutAndCtrlCWorks(t *testing.T) {
 	keys = p.feed([]byte{0x03})
 	if len(keys) != 1 || !keys[0].Ctrl || keys[0].Rune != 'c' {
 		t.Fatalf("Ctrl+C after paste timeout not parsed: %+v", keys)
+	}
+}
+
+// Round-2 P2-01: the CLI path argument must not be trimmed; when both
+// "foo" and "foo " exist, registering the latter must record the latter.
+func TestAddViaCLIRespectsTrailingSpacePath(t *testing.T) {
+	dir := t.TempDir()
+	plain := filepath.Join(dir, "foo")
+	spaced := filepath.Join(dir, "foo ")
+	for _, d := range []string{plain, spaced} {
+		if err := os.MkdirAll(d, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	storePath := filepath.Join(dir, "projects.json")
+	var out strings.Builder
+	if err := runProjectCommand([]string{"add", "spaced", spaced}, storePath, dir, &out); err != nil {
+		t.Fatal(err)
+	}
+	got, err := loadProjects(storePath)
+	if err != nil || len(got.Projects) != 1 || got.Projects[0].Path != spaced {
+		t.Fatalf("CLI add recorded wrong path: err=%v %+v", err, got.Projects)
+	}
+}
+
+// Round-2 P1-02: upgrade must fail closed when the on-disk version cannot
+// be confirmed, without downloading or touching the executable.
+func TestUpgradeFailsClosedOnUnknownOnDiskVersion(t *testing.T) {
+	dir := t.TempDir()
+	exe := filepath.Join(dir, "kitefm")
+	if err := os.WriteFile(exe, []byte("not a kitefm binary"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	var out strings.Builder
+	u := &upgrader{
+		client:         http.DefaultClient,
+		apiURL:         "https://api.github.com/repos/killgavin/KiteFM/releases/latest",
+		currentVersion: "0.2.0",
+		exePath:        exe,
+		goos:           "linux", goarch: "amd64", out: &out,
+	}
+	err := u.run(false)
+	if err == nil || !strings.Contains(err.Error(), "中止更新") {
+		t.Fatalf("expected fail-closed abort, err=%v", err)
+	}
+	got, _ := os.ReadFile(exe)
+	if string(got) != "not a kitefm binary" {
+		t.Fatal("executable modified despite abort")
 	}
 }

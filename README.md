@@ -41,7 +41,7 @@ kitefm upgrade --check     # 只檢查有沒有新版，不下載
 
 ## 跳轉需要 wrapper
 
-子程式不能直接改變父 shell 的目錄，請用 wrapper。未用 wrapper 直接執行時，跳轉會印出 `Set-Location '...'` 指令供貼上執行。
+子程式不能直接改變父 shell 的目錄，請用 wrapper。未用 wrapper 直接執行時，跳轉會印出 `Set-Location -LiteralPath '...'` 指令供貼上執行。
 
 - PowerShell／pwsh：把 `scripts/kitefm.ps1` 的內容加入 `$PROFILE`，並把 `$KiteFmExe` 改為執行檔路徑
 - cmd：把執行檔改名為 `kitefm-bin.exe`，並將 `scripts/kitefm.cmd` 與它放同一目錄（同名時 cmd 會依 PATHEXT 先跑 exe，wrapper 不會被呼叫），之後打 `kitefm` 即走 wrapper
@@ -70,6 +70,6 @@ GOOS=darwin  GOARCH=arm64 go build -o ../dist/kitefm-darwin-arm64 .
 
 ## 設計與邊界
 
-- 只用 Go 標準函式庫，不下載第三方元件；平常不連網、不蒐集遙測、無外掛。只有手動執行 `kitefm upgrade` 時才連 GitHub 下載 Release 資產，驗證 SHA-256 後替換執行檔，失敗自動退回舊版；不做啟動檢查、不全自動安裝，wrapper 不跟著更新。
+- 只用 Go 標準函式庫，不下載第三方元件；平常不連網、不蒐集遙測、無外掛。只有手動執行 `kitefm upgrade` 時才連 GitHub 下載 Release 資產，驗證 SHA-256 後替換執行檔，失敗退回舊版、退回也失敗時提示手動復原；不做啟動檢查、不全自動安裝，wrapper 不跟著更新。
 - 專案登記只記錄路徑，不移動、不刪除任何檔案；`remove` 只移除登記。
 - 詳細規格見 [docs/specs/SPEC.md](docs/specs/SPEC.md)。

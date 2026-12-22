@@ -11,7 +11,8 @@ function kitefm {
             # would otherwise decode it with the ANSI code page and garble
             # non-ASCII paths. Trim only the line ending, never spaces
             # (a trailing space can be part of the directory name).
-            $dir = (Get-Content -LiteralPath $tmp -Raw -Encoding UTF8).TrimEnd("`r", "`n")
+            $raw = Get-Content -LiteralPath $tmp -Raw -Encoding UTF8
+            $dir = if ($raw) { $raw.TrimEnd("`r", "`n") } else { $null }
             if ($dir -and (Test-Path -LiteralPath $dir)) { Set-Location -LiteralPath $dir }
         }
     } finally {

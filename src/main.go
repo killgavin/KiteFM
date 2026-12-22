@@ -96,8 +96,10 @@ func main() {
 	if !projectExists(*selected) {
 		fatal(fmt.Errorf("專案「%s」的路徑不存在：%s（搬家後用 kitefm update %s 更新）", selected.Name, selected.Path, selected.Name))
 	}
-	if err := confirmAndTouch(storePath, *selected, time.Now()); err != nil {
+	if warnErr, err := confirmAndTouch(storePath, *selected, time.Now()); err != nil {
 		fatal(err)
+	} else if warnErr != nil {
+		fmt.Fprintf(os.Stderr, "kitefm: 記錄最近使用時間失敗：%v\n", warnErr)
 	}
 	if *cwdFile != "" {
 		if err := os.WriteFile(*cwdFile, []byte(selected.Path+"\n"), 0o600); err != nil {

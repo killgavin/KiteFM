@@ -88,13 +88,20 @@ func (p *keyParser) feed(data []byte) []Key {
 }
 
 func (p *keyParser) flushEscape() []Key {
-	// An unterminated bracketed paste must not swallow every later key
-	// (including Ctrl+C) forever: after an inactivity timeout, deliver
-	// what arrived as a paste and return to normal parsing.
-	if p.pasting && !p.pasteAt.IsZero() && time.Since(p.pasteAt) > 2*time.Second {
+	if p.pasting {
+		// An unterminated bracketed paste must not swallow every later
+		// key (including Ctrl+C) forever, but the ordinary ESC/500ms
+		// flush must not fire first either: it would drop the buffered
+		// bytes and clear pendingAt so this timeout never runs. While
+		// pasting, only the 2s inactivity timeout applies; it delivers
+		// what arrived as a paste and returns to normal parsing.
+		if p.pasteAt.IsZero() || time.Since(p.pasteAt) <= 2*time.Second {
+			return nil
+		}
 		text := string(p.paste) + string(p.buf)
 		p.pasting = false
 		p.paste = nil
+		p.pasteAt = time.Time{}
 		p.buf = nil
 		p.pendingAt = time.Time{}
 		if text != "" {

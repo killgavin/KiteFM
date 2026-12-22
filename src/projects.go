@@ -70,7 +70,7 @@ func loadProjects(path string) (projectStore, error) {
 // processes so concurrent terminals cannot overwrite each other's changes
 // with a stale snapshot.
 func withProjectsLock(storePath string, fn func() error) error {
-	release, err := acquireFileLock(storePath+".lock", 5*time.Second, 30*time.Second)
+	release, err := acquireFileLock(storePath+".lock", 5*time.Second)
 	if err != nil {
 		return err
 	}
@@ -81,9 +81,11 @@ func withProjectsLock(storePath string, fn func() error) error {
 // confirmAndTouch reloads the store under lock after the user picks a
 // project, verifies the registration still points at the same path, and
 // updates only that entry's last-used time. Other terminals' changes made
-// while the picker was open are preserved.
-func confirmAndTouch(storePath string, selected Project, now time.Time) error {
-	return withProjectsLock(storePath, func() error {
+// while the picker was open are preserved. A failure to record the
+// timestamp is returned as warnErr and must not block the jump; only lock,
+// load, and registration-changed failures are fatal.
+func confirmAndTouch(storePath string, selected Project, now time.Time) (warnErr error, err error) {
+	err = withProjectsLock(storePath, func() error {
 		store, err := loadProjects(storePath)
 		if err != nil {
 			return err
@@ -93,8 +95,29 @@ func confirmAndTouch(storePath string, selected Project, now time.Time) error {
 			return fmt.Errorf("專案「%s」的登記已異動，請重新選擇", selected.Name)
 		}
 		store.Projects[i].LastUsed = now
-		return saveProjects(storePath, store)
+		warnErr = saveProjects(storePath, store)
+		return nil
 	})
+	return warnErr, err
+}
+
+// resolveProjectPath turns a user-supplied project path into an absolute
+// one without rewriting it: the shell already removed quotes, so no
+// trimming or unquoting here (a trailing space can be part of the real
+// directory name). Only ~ expansion and relative-to-cwd joining apply.
+func resolveProjectPath(p, cwd string) (string, error) {
+	if p == "" {
+		return "", errors.New("路徑是空的")
+	}
+	if p == "~" || strings.HasPrefix(p, "~/") || strings.HasPrefix(p, `~\`) {
+		if home, err := os.UserHomeDir(); err == nil {
+			p = filepath.Join(home, p[1:])
+		}
+	}
+	if !filepath.IsAbs(p) {
+		p = filepath.Join(cwd, p)
+	}
+	return filepath.Clean(p), nil
 }
 
 func saveProjects(path string, store projectStore) error {
@@ -354,7 +377,7 @@ func runProjectCommandLocked(cmd string, rest []string, storePath, cwd string, o
 			name = filepath.Base(cwd)
 		case 1:
 			if looksLikePath(rest[0]) {
-				abs, err := expandPath(rest[0], cwd)
+				abs, err := resolveProjectPath(rest[0], cwd)
 				if err != nil {
 					return err
 				}
@@ -363,7 +386,7 @@ func runProjectCommandLocked(cmd string, rest []string, storePath, cwd string, o
 				name = rest[0]
 			}
 		case 2:
-			abs, err := expandPath(rest[1], cwd)
+			abs, err := resolveProjectPath(rest[1], cwd)
 			if err != nil {
 				return err
 			}
@@ -404,7 +427,7 @@ func runProjectCommandLocked(cmd string, rest []string, storePath, cwd string, o
 		}
 		path := cwd
 		if len(rest) == 2 {
-			abs, err := expandPath(rest[1], cwd)
+			abs, err := resolveProjectPath(rest[1], cwd)
 			if err != nil {
 				return err
 			}
