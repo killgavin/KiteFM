@@ -22,18 +22,40 @@ func TestWorkspaceThreePaneFlow(t *testing.T) {
 	projects := []Project{{Name: "Alpha", Path: proj}, {Name: "Ghost", Path: filepath.Join(root, "gone")}}
 	w := newWorkspace(projects, "", false, root, false)
 
-	// Wide render shows three columns; 80 shows two; 50 shows one.
+	// Default: tree root/cursor at cwd (browseStart), focus left,
+	// preview shows cwd's subfolders.
+	if w.root != root || w.browsePath != root || w.treeCur != 0 || w.focus != paneLeft {
+		t.Fatalf("default position wrong: root=%s browse=%s cur=%d focus=%v", w.root, w.browsePath, w.treeCur, w.focus)
+	}
+	// Wide render shows three columns; 80 left+tree (no preview); 50 one.
 	frame := w.render(120, 24)
-	for _, want := range []string{"登記專案", "樹狀圖", "目錄", "Alpha", "Ghost"} {
+	for _, want := range []string{"登記專案", "樹狀圖", "目錄預覽", "Alpha", "Ghost", ".hidden"} {
 		if !strings.Contains(frame, want) {
 			t.Fatalf("120 render missing %q:\n%s", want, frame)
 		}
 	}
-	if f := w.render(80, 24); !strings.Contains(f, "登記專案") || strings.Contains(f, "樹狀圖") {
-		t.Fatalf("80 render should be left+main(right):\n%s", f)
+	if f := w.render(80, 24); !strings.Contains(f, "登記專案") || !strings.Contains(f, "樹狀圖") || strings.Contains(f, "目錄預覽") {
+		t.Fatalf("80 render should be left+tree:\n%s", f)
 	}
-	if f := w.render(50, 24); strings.Contains(f, "樹狀圖") || strings.Contains(f, "目錄") {
-		t.Fatalf("50 render should be single column:\n%s", f)
+	if f := w.render(50, 24); strings.Contains(f, "樹狀圖") || strings.Contains(f, "目錄預覽") {
+		t.Fatalf("50 render should be single column (left):\n%s", f)
+	}
+	w.focus = paneTree
+	if f := w.render(50, 24); !strings.Contains(f, "樹狀圖") || strings.Contains(f, "登記專案") {
+		t.Fatalf("50 render tree focus should show tree only:\n%s", f)
+	}
+	w.focus = paneLeft
+	// Preview column has no cursor/focus.
+	if col := w.previewColumn(); col.cursor != -1 || col.focus || col.title != "目錄預覽" {
+		t.Fatalf("preview must be display-only: %+v", col)
+	}
+	// Tab toggles left<->tree only, never preview; Shift+Tab same.
+	for i, want := range []pane{paneTree, paneLeft, paneTree, paneLeft} {
+		key := Key{Type: KeyTab, Shift: i%2 == 1}
+		w.handleKey(key)
+		if w.focus != want {
+			t.Fatalf("tab %d focus=%v want %v", i, w.focus, want)
+		}
 	}
 
 	// Left: typing filters; Enter on missing does not jump.
@@ -44,12 +66,11 @@ func TestWorkspaceThreePaneFlow(t *testing.T) {
 		t.Fatal("Enter on missing project must not jump")
 	}
 	w.handleKey(Key{Type: KeyRune, Rune: 'u', Ctrl: true})
-	// Right arrow starts browsing Alpha as tree root, focus tree.
+	// Right arrow starts browsing Alpha as tree root, focus tree, cursor root.
 	action, _, _ := w.handleKey(Key{Type: KeyRight})
-	if action != wsNone || w.root != proj || w.focus != paneTree {
-		t.Fatalf("browse start wrong: root=%s focus=%v", w.root, w.focus)
+	if action != wsNone || w.root != proj || w.browsePath != proj || w.treeCur != 0 || w.focus != paneTree {
+		t.Fatalf("browse start wrong: root=%s browse=%s cur=%d focus=%v", w.root, w.browsePath, w.treeCur, w.focus)
 	}
-	// Tree: expand root children visible; move to inner, right pane syncs.
 	nodes := w.nodes()
 	if len(nodes) != 2 { // Alpha + inner (expanded root)
 		t.Fatalf("nodes wrong: %+v", nodes)
@@ -58,15 +79,14 @@ func TestWorkspaceThreePaneFlow(t *testing.T) {
 	if w.browsePath != inner {
 		t.Fatalf("tree cursor path wrong: %s", w.browsePath)
 	}
-	// g jumps to tree cursor.
+	// g and Enter both jump to tree cursor.
 	if action, _, jump := w.handleKey(runeKey('g')); action != wsJumpPath || jump != inner {
 		t.Fatalf("g wrong: %v %s", action, jump)
 	}
-	// Tab to right pane; a registers cursor target (empty dir -> browsePath).
-	w.handleKey(Key{Type: KeyTab})
-	if w.focus != paneRight {
-		t.Fatalf("tab focus wrong: %v", w.focus)
+	if action, _, jump := w.handleKey(Key{Type: KeyEnter}); action != wsJumpPath || jump != inner {
+		t.Fatalf("tree Enter should jump like g: %v %s", action, jump)
 	}
+	// a registers tree cursor.
 	w.handleKey(runeKey('a'))
 	if !w.naming || w.namePath != inner {
 		t.Fatalf("naming wrong: %v %s", w.naming, w.namePath)
@@ -74,7 +94,8 @@ func TestWorkspaceThreePaneFlow(t *testing.T) {
 	if action, _, _ := w.handleKey(Key{Type: KeyEnter}); action != wsRegister || string(w.name) != "inner" {
 		t.Fatalf("register wrong: %v %q", action, string(w.name))
 	}
-	// Backspace lifts above root eventually to parent of Alpha.
+	// Backspace lifts above root eventually to parent of Alpha; tree
+	// cursor locates parent and preview lists its children incl. origin.
 	w.handleKey(Key{Type: KeyBackspace}) // inner -> Alpha
 	if w.browsePath != proj {
 		t.Fatalf("parent wrong: %s", w.browsePath)
@@ -83,15 +104,17 @@ func TestWorkspaceThreePaneFlow(t *testing.T) {
 	if w.browsePath != root || w.root != root {
 		t.Fatalf("lift root wrong: browse=%s root=%s", w.browsePath, w.root)
 	}
-	// Right pane lists hidden folders too.
+	if nodes := w.nodes(); nodes[w.treeCur].path != root {
+		t.Fatalf("tree cursor should locate parent after lift: %s", nodes[w.treeCur].path)
+	}
 	found := false
-	for _, e := range w.rightEntries() {
+	for _, e := range w.previewEntries() {
 		if e == ".hidden" {
 			found = true
 		}
 	}
 	if !found {
-		t.Fatal("hidden folder missing in right pane")
+		t.Fatal("hidden folder missing in preview")
 	}
 	// Esc cancels.
 	if action, _, _ := w.handleKey(Key{Type: KeyEscape}); action != wsCancel {
@@ -102,6 +125,14 @@ func TestWorkspaceThreePaneFlow(t *testing.T) {
 	action, selected, _ := w2.handleKey(Key{Type: KeyEnter})
 	if action != wsJumpProject || selected == nil || selected.Path != proj {
 		t.Fatalf("left Enter wrong: %v %+v", action, selected)
+	}
+	// browse: focus tree, cursor at cwd.
+	w3 := newWorkspace(projects, "", true, proj, false)
+	if w3.focus != paneTree || w3.root != proj || w3.browsePath != proj || w3.treeCur != 0 {
+		t.Fatalf("browse start wrong: focus=%v root=%s browse=%s cur=%d", w3.focus, w3.root, w3.browsePath, w3.treeCur)
+	}
+	if entries := w3.previewEntries(); len(entries) != 1 || entries[0] != "inner" {
+		t.Fatalf("browse preview wrong: %v", entries)
 	}
 	// Empty registry hint.
 	if f := newWorkspace(nil, "", false, root, false).render(120, 24); !strings.Contains(f, "尚無登記專案") {
@@ -115,25 +146,22 @@ func TestNamingCursorEditing(t *testing.T) {
 	if err := os.MkdirAll(target, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	w := newWorkspace(nil, "", true, root, false)
-	w.handleKey(runeKey('a')) // register Alpha, name prefilled, cursor at end
+	w := newWorkspace(nil, "", true, target, false)
+	w.handleKey(runeKey('a')) // register tree cursor (Alpha), cursor at end
 	if !w.naming || string(w.name) != "Alpha" || w.nameCur != 5 {
 		t.Fatalf("naming start wrong: %q cur=%d", string(w.name), w.nameCur)
 	}
-	// Move left twice, insert X in the middle: AlpXha
 	w.handleKey(Key{Type: KeyLeft})
 	w.handleKey(Key{Type: KeyLeft})
 	w.handleKey(runeKey('X'))
 	if string(w.name) != "AlpXha" || w.nameCur != 4 {
 		t.Fatalf("insert wrong: %q cur=%d", string(w.name), w.nameCur)
 	}
-	// Delete removes char at cursor (h), Backspace removes X.
 	w.handleKey(Key{Type: KeyDelete})
 	w.handleKey(Key{Type: KeyBackspace})
 	if string(w.name) != "Alpa" {
 		t.Fatalf("delete wrong: %q", string(w.name))
 	}
-	// Home + insert prefix, End + append.
 	w.handleKey(Key{Type: KeyHome})
 	w.handleKey(runeKey('>'))
 	w.handleKey(Key{Type: KeyEnd})
@@ -153,50 +181,41 @@ func TestReviewRound1Fixes(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	// P1-01: tree End resets stale right cursor/filter.
+	// Tree End syncs browsePath to last node; preview follows.
 	w := newWorkspace(nil, "", true, root, false)
-	w.rightCur = 2
-	w.rightQuery = []rune("a")
-	w.focus = paneTree
 	w.handleKey(Key{Type: KeyEnd})
-	if w.rightCur != 0 || len(w.rightQuery) != 0 || w.rightFilt {
-		t.Fatalf("tree End did not sync right pane: cur=%d q=%q", w.rightCur, string(w.rightQuery))
+	if nodes := w.nodes(); w.browsePath != nodes[len(nodes)-1].path {
+		t.Fatalf("tree End desync: browse=%s", w.browsePath)
 	}
-	// Filter no-match: a/g must not fall back to current directory.
-	w2 := newWorkspace(nil, "", true, root, false)
-	w2.handleKey(runeKey('/'))
-	for _, r := range "zzz" {
-		w2.handleKey(runeKey(r))
+	// a/g/Enter target is tree cursor even when preview is empty.
+	w2 := newWorkspace(nil, "", true, filepath.Join(root, "a2"), false)
+	if len(w2.previewEntries()) != 0 {
+		t.Fatal("a2 should preview empty")
 	}
-	w2.handleKey(Key{Type: KeyEnter}) // finish filter editing, keep results
-	if w2.rightFilt || len(w2.rightQuery) == 0 {
-		t.Fatal("filter Enter should keep query, exit editing")
-	}
-	if action, _, _ := w2.handleKey(runeKey('g')); action != wsNone {
-		t.Fatal("g with filter no-match must not jump")
-	}
-	w2.handleKey(runeKey('a'))
-	if w2.naming {
-		t.Fatal("a with filter no-match must not start naming")
-	}
-	// P2-02: filter match then a works on selection.
-	w2.handleKey(Key{Type: KeyEscape}) // clear filter
-	w2.handleKey(runeKey('/'))
-	for _, r := range "a2" {
-		w2.handleKey(runeKey(r))
-	}
-	w2.handleKey(Key{Type: KeyEnter})
 	w2.handleKey(runeKey('a'))
 	if !w2.naming || w2.namePath != filepath.Join(root, "a2") {
-		t.Fatalf("a after filter wrong: %v %s", w2.naming, w2.namePath)
+		t.Fatalf("a target wrong: %v %s", w2.naming, w2.namePath)
 	}
 	w2.handleKey(Key{Type: KeyEscape})
-	// P1-03: g validates deleted target and CR/LF.
+	if action, _, jump := w2.handleKey(Key{Type: KeyEnter}); action != wsJumpPath || jump != filepath.Join(root, "a2") {
+		t.Fatalf("Enter target wrong: %v %s", action, jump)
+	}
+	// P1-03: g/Enter validate deleted target, virtual root, CR/LF.
 	w3 := newWorkspace(nil, "", true, root, false)
 	w3.browsePath = filepath.Join(root, "gone")
-	w3.focus = paneTree
 	if action, _, _ := w3.handleKey(runeKey('g')); action != wsNone || !strings.Contains(w3.message, "不存在") {
 		t.Fatalf("g deleted should stay with message: %v %q", action, w3.message)
+	}
+	if action, _, _ := w3.handleKey(Key{Type: KeyEnter}); action != wsNone {
+		t.Fatal("Enter deleted should not jump")
+	}
+	w3.browsePath = ""
+	if action, _, _ := w3.handleKey(Key{Type: KeyEnter}); action != wsNone || !strings.Contains(w3.message, "磁碟機") {
+		t.Fatalf("Enter at virtual root should be blocked: %v %q", action, w3.message)
+	}
+	w3.handleKey(runeKey('a'))
+	if w3.naming {
+		t.Fatal("a at virtual root must not start naming")
 	}
 	if err := validateJumpPath(root + "/bad\nname"); err == nil {
 		t.Fatal("validateJumpPath must reject CR/LF")
@@ -213,7 +232,6 @@ func TestReviewRound1Fixes(t *testing.T) {
 		t.Fatalf("refresh clamp wrong: %d", w4.leftCur)
 	}
 	w4.refreshProjects([]Project{{Name: "C", Path: root}, {Name: "A", Path: root}})
-	// selected was A; cursor must still point at A after refresh
 	if got := w4.filteredProjects()[w4.leftCur].Name; got != "A" {
 		t.Fatalf("refresh relocate wrong: pointing at %s", got)
 	}
@@ -225,12 +243,22 @@ func TestReviewRound1Fixes(t *testing.T) {
 	if strings.Contains(frame, "\x1b[31m") || strings.Contains(frame, "x\x1by") {
 		t.Fatal("render leaked raw control characters")
 	}
-	// P2-04: goParent locates origin dir in right pane; ← collapses root first.
+	// goParent: tree cursor locates parent, preview includes origin;
+	// ← collapses root first.
 	w6 := newWorkspace(nil, "", true, root, false)
-	w6.enterPath(filepath.Join(root, "a3"))
+	w6.moveTreeTo(filepath.Join(root, "a3"))
 	w6.goParent()
-	if w6.browsePath != root || w6.rightEntries()[w6.rightCur] != "a3" {
-		t.Fatalf("goParent locate wrong: %s cur=%d", w6.browsePath, w6.rightCur)
+	if w6.browsePath != root || w6.nodes()[w6.treeCur].path != root {
+		t.Fatalf("goParent locate wrong: %s cur=%d", w6.browsePath, w6.treeCur)
+	}
+	found := false
+	for _, e := range w6.previewEntries() {
+		if e == "a3" {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatal("preview after goParent should include origin dir")
 	}
 	w7 := newWorkspace(nil, "", false, root, false)
 	w7.focus = paneTree
@@ -245,15 +273,15 @@ func TestReviewRound1Fixes(t *testing.T) {
 	if !withinDir("/tmp/proj", "/tmp/proj/sub") || !withinDir("/tmp/proj", "/tmp/proj") {
 		t.Fatal("withinDir should accept self and children")
 	}
-	// P2-03: tiny render stays in bounds; target line shown.
+	// P2-03: tiny render stays in bounds; target line shown in tree focus.
 	tiny := newWorkspace(nil, "", true, root, false).render(10, 3)
 	for _, line := range strings.Split(tiny, "\r\n") {
-		if stringWidth(line) > 12 { // includes escape prefix on first line
+		if stringWidth(line) > 12 {
 			t.Fatalf("tiny render line too wide: %q", line)
 		}
 	}
-	if f := newWorkspace(nil, "", true, root, false).render(120, 24); !strings.Contains(f, "目標：") {
-		t.Fatal("target line missing")
+	if f := newWorkspace(nil, "", true, root, false).render(120, 24); !strings.Contains(f, "目標："+root) {
+		t.Fatal("target line missing/wrong")
 	}
 	// P2-01: failed read not cached as empty.
 	w8 := newWorkspace(nil, "", true, root, false)
@@ -277,11 +305,9 @@ func TestReviewRound2Fixes(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	// R2-P1-01: select C, collapse, external delete B/C, re-expand:
-	// right selection must relocate visibly to A before any a/g.
+	// Refresh: collapse, external delete B/C, re-expand. Tree cursor
+	// stays on root (browsePath), preview shows only A, a/g target root.
 	w := newWorkspace(nil, "", true, root, false)
-	w.rightCur = 2 // C
-	w.focus = paneTree
 	w.handleKey(Key{Type: KeyLeft}) // collapse root
 	for _, d := range []string{"B", "C"} {
 		if err := os.RemoveAll(filepath.Join(root, d)); err != nil {
@@ -289,17 +315,14 @@ func TestReviewRound2Fixes(t *testing.T) {
 		}
 	}
 	w.handleKey(Key{Type: KeyRight}) // re-expand, refresh list
-	if w.rightCur != 0 || w.rightEntries()[w.rightCur] != "A" {
-		t.Fatalf("refresh relocate wrong: cur=%d entries=%v", w.rightCur, w.rightEntries())
+	if w.browsePath != root || w.nodes()[w.treeCur].path != root {
+		t.Fatalf("refresh desync: browse=%s cur=%d", w.browsePath, w.treeCur)
 	}
-	if target, ok := w.rightTarget(); !ok || target != filepath.Join(root, "A") {
+	if entries := w.previewEntries(); len(entries) != 1 || entries[0] != "A" {
+		t.Fatalf("preview after refresh wrong: %v", entries)
+	}
+	if target, ok := w.currentTarget(); !ok || target != root {
 		t.Fatalf("target after refresh wrong: %s %v", target, ok)
-	}
-	// Invalid cursor refuses g instead of silently clamping to another entry.
-	w.focus = paneRight
-	w.rightCur = 5
-	if action, _, _ := w.handleKey(runeKey('g')); action != wsNone || w.rightCur != 5 {
-		t.Fatalf("g with invalid cursor must refuse without clamp: %v cur=%d", action, w.rightCur)
 	}
 	// R2-P1-02: failed node not implicitly retried by nodes/render.
 	w2 := newWorkspace(nil, "", true, root, false)
@@ -317,7 +340,6 @@ func TestReviewRound2Fixes(t *testing.T) {
 		t.Fatal("render must not clear read error via implicit retry")
 	}
 	// Explicit expand retries and relocates tree cursor to browsePath.
-	w2.focus = paneTree
 	w2.moveTreeTo(aPath)
 	w2.handleKey(Key{Type: KeyRight})
 	if w2.readErr[aPath] != nil {
@@ -326,7 +348,7 @@ func TestReviewRound2Fixes(t *testing.T) {
 	if nodes := w2.nodes(); nodes[w2.treeCur].path != w2.browsePath {
 		t.Fatalf("tree cursor desync after retry: %s vs %s", nodes[w2.treeCur].path, w2.browsePath)
 	}
-	// childrenFresh failure drops stale cache; first-read failure is not empty.
+	// childrenFresh failure drops stale cache.
 	gone := filepath.Join(root, "gone")
 	w2.cache[gone] = []string{"stale"}
 	if _, err := w2.childrenFresh(gone); err == nil {
@@ -335,24 +357,19 @@ func TestReviewRound2Fixes(t *testing.T) {
 	if _, cached := w2.cache[gone]; cached {
 		t.Fatal("failed fresh read must drop stale cache")
 	}
-	w3 := newWorkspace(nil, "", true, root, false)
-	w3.browsePath = filepath.Join(root, "never-read")
-	if _, ok := w3.rightTarget(); ok {
-		t.Fatal("first-read failure must not be judged empty directory")
+	// Preview read-failure vs true-empty rows.
+	w6 := newWorkspace(nil, "", true, root, false)
+	w6.readErr[root] = os.ErrPermission
+	delete(w6.cache, root)
+	if row := w6.previewColumn().rows[0]; !strings.Contains(row, "無法讀取") {
+		t.Fatalf("read-failure row wrong: %s", row)
 	}
-	// enterPath failure keeps browsePath consistent.
-	w3.browsePath = root
-	w3.enterPath(gone)
-	if w3.browsePath != root {
-		t.Fatalf("failed enterPath changed browsePath: %s", w3.browsePath)
+	empty := t.TempDir()
+	w7 := newWorkspace(nil, "", true, empty, false)
+	if row := w7.previewColumn().rows[0]; !strings.Contains(row, "沒有子資料夾") {
+		t.Fatalf("true-empty row wrong: %s", row)
 	}
-	// R2-P2-01: filter editing hint with empty query.
-	w4 := newWorkspace(nil, "", true, root, false)
-	w4.handleKey(runeKey('/'))
-	if f := w4.render(120, 24); !strings.Contains(f, "輸入篩選") || !strings.Contains(f, "Enter 完成") {
-		t.Fatal("filter editing hint missing")
-	}
-	// R2-P2-02: long CJK name cursor visible at 20/50 cols, Home/End/middle.
+	// Long CJK name cursor visible at 20/50 cols, Home/End/middle.
 	for _, width := range []int{20, 50} {
 		for _, cur := range []int{0, 10, 20} {
 			w5 := newWorkspace(nil, "", true, root, false)
@@ -368,7 +385,7 @@ func TestReviewRound2Fixes(t *testing.T) {
 					if !strings.Contains(line, "▏") {
 						t.Fatalf("cursor not visible width=%d cur=%d: %q", width, cur, line)
 					}
-					if stringWidth(line) > width+2 { // escape prefix allowance
+					if stringWidth(line) > width+2 {
 						t.Fatalf("naming line too wide width=%d: %q", width, line)
 					}
 				}
@@ -378,57 +395,32 @@ func TestReviewRound2Fixes(t *testing.T) {
 			}
 		}
 	}
-	// R2-P2-03: stale message cleared on selection change; empty states.
-	w6 := newWorkspace(nil, "", true, root, false)
-	w6.message = "已登記"
-	w6.handleKey(Key{Type: KeyDown})
-	if w6.message != "" {
+	// Stale message cleared on selection change; target line returns.
+	w8 := newWorkspace(nil, "", true, root, false)
+	w8.message = "已登記"
+	w8.handleKey(Key{Type: KeyDown})
+	if w8.message != "" {
 		t.Fatal("selection change should clear stale message")
 	}
-	if f := w6.render(120, 24); !strings.Contains(f, "目標：") {
+	if f := w8.render(120, 24); !strings.Contains(f, "目標：") {
 		t.Fatal("target line should return after message cleared")
-	}
-	w6.rightQuery = []rune("zzz")
-	if row := w6.rightColumn().rows[0]; !strings.Contains(row, "篩選無結果") {
-		t.Fatalf("filter-empty row wrong: %s", row)
-	}
-	w6.rightQuery = nil
-	w6.readErr[root] = os.ErrPermission
-	delete(w6.cache, root)
-	if row := w6.rightColumn().rows[0]; !strings.Contains(row, "無法讀取") {
-		t.Fatalf("read-failure row wrong: %s", row)
-	}
-	empty := t.TempDir()
-	w7 := newWorkspace(nil, "", true, empty, false)
-	if row := w7.rightColumn().rows[0]; !strings.Contains(row, "沒有子資料夾") {
-		t.Fatalf("true-empty row wrong: %s", row)
-	}
-	// R2-P2-04: drive-letter case-insensitive locate at virtual root.
-	if i := locateRightEntry([]string{`C:\`, `D:\`}, "", `d:\`); i != 1 {
-		t.Fatalf("drive locate case wrong: %d", i)
-	}
-	if i := locateRightEntry([]string{"a1", "a2"}, root, filepath.Join(root, "a2")); i != 1 {
-		t.Fatalf("origin locate wrong: %d", i)
 	}
 }
 
-func TestStaleMessageClearedOnFilterCancelAndTreeEnter(t *testing.T) {
+func TestStaleMessageClearedOnTabAndTreeMove(t *testing.T) {
 	root := t.TempDir()
 	if err := os.MkdirAll(filepath.Join(root, "sub"), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	w := newWorkspace(nil, "", true, root, false)
+	w := newWorkspace(nil, "", false, root, false)
 	w.message = "舊錯誤"
-	w.rightFilt = true
-	w.rightQuery = []rune("sub")
-	w.handleKey(Key{Type: KeyEscape})
-	if w.message != "" {
-		t.Fatalf("filter cancel kept stale message %q", w.message)
+	w.handleKey(Key{Type: KeyTab})
+	if w.message != "" || w.focus != paneTree {
+		t.Fatalf("tab kept stale message %q focus=%v", w.message, w.focus)
 	}
 	w.message = "舊錯誤"
-	w.focus = paneTree
-	w.handleKey(Key{Type: KeyEnter})
-	if w.message != "" || w.focus != paneRight {
-		t.Fatalf("tree enter kept stale message %q focus=%v", w.message, w.focus)
+	w.handleKey(Key{Type: KeyDown})
+	if w.message != "" || w.browsePath != filepath.Join(root, "sub") {
+		t.Fatalf("tree move kept stale message %q browse=%s", w.message, w.browsePath)
 	}
 }

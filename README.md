@@ -18,10 +18,10 @@
 cd E:\MyProjects\DreamStory
 kitefm add                 # 登記目前資料夾，名稱預設用資料夾名
 kitefm add DreamStory      # 或自己命名
-kitefm browse             # 三欄畫面瀏覽（左登記/中樹/右目錄）：Tab 切欄、a 登記、g 跳轉
+kitefm browse             # 三欄畫面瀏覽（左登記/中樹/右目錄預覽）：樹游標停在目前資料夾，Tab 切左/中欄、Enter/g 跳轉、a 登記
 kitefm add KiteFM E:\MyProjects\KiteFM
 
-kitefm                     # 開專案清單，輸入關鍵字篩選，Enter 跳轉，Esc 取消
+kitefm                     # 開三欄畫面，輸入關鍵字篩選專案，Enter 跳轉，Esc 取消
 kitefm dream               # 唯一符合直接跳；多個符合開清單選
 kitefm list                # 列出已登記專案
 kitefm update DreamStory   # 專案搬家後，在新位置執行更新路徑
@@ -32,6 +32,8 @@ kitefm upgrade --check     # 只檢查有沒有新版，不下載
 ```
 
 清單中最近用過的專案排前面；路徑不存在的專案會標示 `[不存在]`，按 Enter 不會跳轉。
+
+三欄畫面：左欄登記專案、中欄樹狀圖（預設游標停在目前所在資料夾）、右欄目錄預覽。Tab 只在左欄與中欄之間切換；右欄不能移動過去選擇，單純顯示中欄游標資料夾的子資料夾，方便確認選到的是不是要的。中欄按 Enter 或 g 跳轉到游標資料夾，a 登記游標資料夾，→ 展開、← 收合、Backspace 上一層。視窗 60–99 欄時隱藏預覽（左＋樹），<60 欄只顯示焦點欄。
 
 ## 設定
 

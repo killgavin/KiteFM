@@ -8,17 +8,17 @@ import (
 	"strings"
 )
 
-// workspace is the single three-pane screen agreed in the 2026-12-22
-// roundtable: left registered projects (fast jump), middle folder tree
-// (hierarchy), right direct subfolders of the tree cursor. One model,
-// rendered as three/two/one columns by terminal width; resizing never
-// resets state.
+// workspace is the single screen: left registered projects (fast jump),
+// middle folder tree (the only browsing cursor, starting at the shell
+// cwd), right a read-only preview of the tree cursor's subfolders so the
+// user can confirm the selection without operating there (2026-12-26).
+// One model, rendered as three/two/one columns by terminal width;
+// resizing never resets state.
 type pane int
 
 const (
 	paneLeft pane = iota
 	paneTree
-	paneRight
 )
 
 type treeNode struct {
@@ -32,17 +32,13 @@ type workspace struct {
 	leftCur  int
 
 	root       string // tree root; "" is the Windows drive list
-	browsePath string // tree cursor path; right pane lists its children
+	browsePath string // tree cursor path; preview lists its children
 	expanded   map[string]bool
 	cache      map[string][]string
 	readErr    map[string]error
 	treeCur    int
-	rightCur   int
-	rightQuery []rune
-	rightFilt  bool
 
-	focus    pane
-	lastMain pane // tree or right, for two-column rendering
+	focus    pane // paneLeft or paneTree; preview never takes focus
 	naming   bool
 	name     []rune
 	nameCur  int
@@ -59,12 +55,13 @@ func newWorkspace(projects []Project, initialQuery string, startBrowse bool, bro
 		cache:    map[string][]string{},
 		readErr:  map[string]error{},
 		focus:    paneLeft,
-		lastMain: paneRight,
 		color:    color,
 	}
+	// Tree root and cursor start at the shell cwd (browseStart), so the
+	// preview immediately shows the current folder's contents.
 	w.setRoot(browseStart)
 	if startBrowse {
-		w.focus = paneRight
+		w.focus = paneTree
 	}
 	return w
 }
@@ -76,23 +73,6 @@ func (w *workspace) setRoot(root string) {
 	w.cache = map[string][]string{}
 	w.readErr = map[string]error{}
 	w.treeCur = 0
-	w.resetRight()
-}
-
-// resetRight clears right-pane selection/filter. Every browsePath change
-// goes through setBrowsePath so the right pane can never keep a stale
-// cursor or filter from the previous directory (P1-01).
-func (w *workspace) resetRight() {
-	w.rightCur = 0
-	w.rightQuery = nil
-	w.rightFilt = false
-}
-
-func (w *workspace) setBrowsePath(path string) {
-	if path != w.browsePath {
-		w.browsePath = path
-		w.resetRight()
-	}
 }
 
 func (w *workspace) children(dir string) []string {
@@ -183,7 +163,7 @@ func (w *workspace) syncTreeCursor() {
 		w.treeCur = 0
 	}
 	if len(nodes) > 0 {
-		w.setBrowsePath(nodes[w.treeCur].path)
+		w.browsePath = nodes[w.treeCur].path
 	}
 }
 
@@ -191,98 +171,17 @@ func (w *workspace) moveTreeTo(path string) bool {
 	for i, n := range w.nodes() {
 		if n.path == path {
 			w.treeCur = i
-			w.setBrowsePath(path)
+			w.browsePath = path
 			return true
 		}
 	}
 	return false
 }
 
-func (w *workspace) rightEntries() []string {
-	all := w.children(w.browsePath)
-	if len(w.rightQuery) == 0 {
-		return all
-	}
-	q := strings.ToLower(string(w.rightQuery))
-	var out []string
-	for _, e := range all {
-		if strings.Contains(strings.ToLower(e), q) {
-			out = append(out, e)
-		}
-	}
-	return out
-}
-
-func (w *workspace) clampRight() {
-	entries := w.rightEntries()
-	if w.rightCur > len(entries)-1 {
-		w.rightCur = len(entries) - 1
-	}
-	if w.rightCur < 0 {
-		w.rightCur = 0
-	}
-}
-
-// selectedRightName returns the highlighted right entry name, if valid.
-func (w *workspace) selectedRightName() (string, bool) {
-	entries := w.rightEntries()
-	if w.rightCur < 0 || w.rightCur >= len(entries) {
-		return "", false
-	}
-	return entries[w.rightCur], true
-}
-
-// relocateRight repositions the right cursor after the current directory's
-// list was refreshed, before redraw: prefer the previously selected name,
-// otherwise clamp visibly now rather than silently at a/g time (R2-P1-01).
-func (w *workspace) relocateRight(prevName string, hadPrev bool) {
-	if hadPrev {
-		for i, e := range w.rightEntries() {
-			if e == prevName {
-				w.rightCur = i
-				return
-			}
-		}
-	}
-	w.clampRight()
-}
-
-// locateRightEntry finds old among entries of parent, tolerating Windows
-// drive-letter case at the virtual root (R2-P2-04).
-func locateRightEntry(entries []string, parent, old string) int {
-	for i, e := range entries {
-		if parent == "" {
-			if samePath(e, old) || strings.EqualFold(e, old) {
-				return i
-			}
-		} else if e == filepath.Base(old) || samePath(filepath.Join(parent, e), old) {
-			return i
-		}
-	}
-	return -1
-}
-
-// rightTarget returns the a/g target and whether it is valid. Only a truly
-// empty directory targets the current directory; filter-no-match, read
-// failure, or an invalid cursor must not silently fall back (P1-01).
-func (w *workspace) rightTarget() (string, bool) {
-	entries := w.rightEntries() // triggers first read; judge error after
-	if _, failed := w.readErr[w.browsePath]; failed {
-		return "", false
-	}
-	if len(entries) == 0 {
-		if len(w.rightQuery) > 0 || w.browsePath == "" {
-			return "", false
-		}
-		return w.browsePath, true
-	}
-	if w.rightCur < 0 || w.rightCur >= len(entries) {
-		return "", false
-	}
-	if w.browsePath == "" {
-		return entries[w.rightCur], true
-	}
-	return filepath.Join(w.browsePath, entries[w.rightCur]), true
+// previewEntries lists direct subfolders of the tree cursor for the
+// read-only preview column (hidden folders included, via listDirs).
+func (w *workspace) previewEntries() []string {
+	return w.children(w.browsePath)
 }
 
 // validateJumpPath checks a g-jump target before leaving the UI (P1-03).
@@ -317,53 +216,6 @@ func (w *workspace) jumpTo(target string) (wsAction, *Project, string) {
 	return wsJumpPath, nil, target
 }
 
-// enterPath makes path the browse location, expanding tree ancestors.
-func (w *workspace) enterPath(path string) {
-	if _, err := w.childrenFresh(path); err != nil {
-		w.message = fmt.Sprintf("無法進入 %s：%v", path, err)
-		return
-	}
-	oldRoot, oldExpanded := w.root, w.expanded
-	candidate := make(map[string]bool, len(w.expanded)+4)
-	for k, v := range w.expanded {
-		candidate[k] = v
-	}
-	w.expanded = candidate
-	if w.root == "" {
-		// Expand virtual root, the drive root, and every ancestor (P1-02).
-		w.expanded[""] = true
-		vol := filepath.VolumeName(path) + string(filepath.Separator)
-		cur := vol
-		w.expanded[cur] = true
-		if rel, err := filepath.Rel(vol, path); err == nil && rel != "." {
-			for _, part := range strings.Split(rel, string(filepath.Separator)) {
-				cur = filepath.Join(cur, part)
-				w.expanded[cur] = true
-			}
-		}
-	} else if withinDir(w.root, path) {
-		cur := w.root
-		w.expanded[cur] = true
-		if rel, err := filepath.Rel(w.root, path); err == nil && rel != "." {
-			for _, part := range strings.Split(rel, string(filepath.Separator)) {
-				cur = filepath.Join(cur, part)
-				w.expanded[cur] = true
-			}
-		}
-	} else {
-		w.setRoot(path)
-	}
-	if !w.moveTreeTo(path) {
-		// Do not leave browsePath/treeCur inconsistent (R2-P1-02).
-		w.root, w.expanded = oldRoot, oldExpanded
-		w.moveTreeTo(w.browsePath)
-		w.message = "樹狀圖無法定位：" + path
-		return
-	}
-	w.resetRight()
-	w.message = ""
-}
-
 func (w *workspace) goParent() {
 	parent := parentDir(w.browsePath)
 	if parent == w.browsePath {
@@ -391,11 +243,8 @@ func (w *workspace) goParent() {
 		w.message = "樹狀圖無法定位：" + parent
 		return
 	}
-	w.resetRight()
-	// Locate the directory we came from in the right pane (P2-04).
-	if i := locateRightEntry(w.rightEntries(), parent, old); i >= 0 {
-		w.rightCur = i
-	}
+	// Tree cursor sits on the parent; preview shows its children,
+	// including the directory we came from.
 	w.message = ""
 }
 
@@ -472,13 +321,11 @@ func (w *workspace) handleKey(key Key) (action wsAction, project *Project, jumpP
 	}
 
 	if key.Type == KeyTab {
-		if key.Shift {
-			w.focus = (w.focus + 2) % 3
+		// Only left and tree take focus; preview is display-only.
+		if w.focus == paneLeft {
+			w.focus = paneTree
 		} else {
-			w.focus = (w.focus + 1) % 3
-		}
-		if w.focus != paneLeft {
-			w.lastMain = w.focus
+			w.focus = paneLeft
 		}
 		w.message = ""
 		return wsNone, nil, ""
@@ -487,14 +334,10 @@ func (w *workspace) handleKey(key Key) (action wsAction, project *Project, jumpP
 		return wsCancel, nil, ""
 	}
 
-	switch w.focus {
-	case paneLeft:
+	if w.focus == paneLeft {
 		return w.leftKey(key)
-	case paneTree:
-		return w.treeKey(key)
-	default:
-		return w.rightKey(key)
 	}
+	return w.treeKey(key)
 }
 
 func moveCursor(cur, delta, count int) int {
@@ -571,7 +414,6 @@ func (w *workspace) leftKey(key Key) (wsAction, *Project, string) {
 		}
 		w.setRoot(proj.Path)
 		w.focus = paneTree
-		w.lastMain = paneTree
 		w.message = ""
 	case KeyBackspace:
 		if len(w.query) > 0 {
@@ -637,9 +479,8 @@ func (w *workspace) treeKey(key Key) (wsAction, *Project, string) {
 		w.syncTreeCursor()
 		w.message = ""
 	case KeyEnter:
-		w.focus = paneRight
-		w.lastMain = paneRight
-		w.message = ""
+		// Enter jumps straight to the tree cursor, same as g.
+		return w.jumpTo(w.browsePath)
 	case KeyRight:
 		if len(nodes) == 0 {
 			return wsNone, nil, ""
@@ -647,17 +488,14 @@ func (w *workspace) treeKey(key Key) (wsAction, *Project, string) {
 		path := nodes[w.treeCur].path
 		if _, failed := w.readErr[path]; failed || !w.expanded[path] {
 			// Explicit expand (or retry of a failed node) refreshes the
-			// list; relocate selections before redraw (R2-P1-01/02).
-			prevName, hadPrev := w.selectedRightName()
+			// list; relocate the tree cursor by path before redraw so
+			// it stays on browsePath (R2-P1-02).
 			if _, err := w.childrenFresh(path); err != nil {
 				w.message = fmt.Sprintf("無法展開 %s：%v", path, err)
 				return wsNone, nil, ""
 			}
 			w.expanded[path] = true
 			w.moveTreeTo(w.browsePath)
-			if path == w.browsePath {
-				w.relocateRight(prevName, hadPrev)
-			}
 			w.message = ""
 		} else if w.treeCur+1 < len(nodes) && nodes[w.treeCur+1].depth > nodes[w.treeCur].depth {
 			w.treeCur++
@@ -696,99 +534,6 @@ func (w *workspace) treeKey(key Key) (wsAction, *Project, string) {
 	return wsNone, nil, ""
 }
 
-func (w *workspace) rightKey(key Key) (wsAction, *Project, string) {
-	// No silent clamp here: an invalid cursor must refuse a/g/Enter
-	// instead of acting on a different, unhighlighted entry (R2-P1-01).
-	entries := w.rightEntries()
-	if delta, ok := navDelta(key); ok {
-		w.rightCur = moveCursor(w.rightCur, delta, len(entries))
-		w.message = ""
-		return wsNone, nil, ""
-	}
-	switch key.Type {
-	case KeyEscape:
-		if w.rightFilt || len(w.rightQuery) > 0 {
-			w.rightFilt = false
-			w.rightQuery = nil
-			w.rightCur = 0
-			w.message = ""
-			return wsNone, nil, ""
-		}
-		return wsCancel, nil, ""
-	case KeyHome:
-		w.rightCur = 0
-		w.message = ""
-	case KeyEnd:
-		w.rightCur = moveCursor(len(entries), 0, len(entries))
-		w.message = ""
-	case KeyEnter:
-		if w.rightFilt {
-			// Finish filter editing, keep results and cursor for a/g.
-			w.rightFilt = false
-			return wsNone, nil, ""
-		}
-		if target, ok := w.rightTarget(); ok && len(entries) > 0 {
-			w.enterPath(target)
-		} else if len(entries) > 0 {
-			w.message = "目前選取無效，請重新選擇"
-		}
-	case KeyBackspace:
-		if w.rightFilt {
-			if len(w.rightQuery) > 0 {
-				w.rightQuery = w.rightQuery[:len(w.rightQuery)-1]
-				w.rightCur = 0
-			}
-			return wsNone, nil, ""
-		}
-		w.goParent()
-	case KeyPaste:
-		if w.rightFilt {
-			for _, r := range key.Text {
-				if r >= 0x20 && r != 0x7f {
-					w.rightQuery = append(w.rightQuery, r)
-				}
-			}
-			w.rightCur = 0
-		}
-	case KeyRune:
-		if key.Ctrl {
-			if key.Rune == 'u' && w.rightFilt {
-				w.rightQuery = nil
-				w.rightCur = 0
-			}
-			return wsNone, nil, ""
-		}
-		if key.Alt {
-			return wsNone, nil, ""
-		}
-		if w.rightFilt {
-			w.rightQuery = append(w.rightQuery, key.Rune)
-			w.rightCur = 0
-			return wsNone, nil, ""
-		}
-		switch key.Rune {
-		case '/':
-			w.rightFilt = true
-			w.message = ""
-		case 'a':
-			target, ok := w.rightTarget()
-			if !ok {
-				w.message = "目前沒有可登記的目標（篩選無結果或目錄無法讀取）"
-				return wsNone, nil, ""
-			}
-			w.startNaming(target)
-		case 'g':
-			target, ok := w.rightTarget()
-			if !ok {
-				w.message = "目前沒有可跳轉的目標（篩選無結果或目錄無法讀取）"
-				return wsNone, nil, ""
-			}
-			return w.jumpTo(target)
-		}
-	}
-	return wsNone, nil, ""
-}
-
 // --- rendering ---
 
 type column struct {
@@ -803,7 +548,7 @@ func (w *workspace) leftColumn() column {
 	var rows []string
 	if len(matches) == 0 {
 		if len(w.projects) == 0 {
-			rows = []string{"尚無登記專案", "Tab 到目錄按 a 登記"}
+			rows = []string{"尚無登記專案", "Tab 到樹狀圖按 a 登記"}
 		} else {
 			rows = []string{"沒有符合的專案"}
 		}
@@ -841,29 +586,21 @@ func (w *workspace) treeColumn() column {
 	return column{title: "樹狀圖", rows: rows, cursor: w.treeCur, focus: w.focus == paneTree}
 }
 
-func (w *workspace) rightColumn() column {
-	entries := w.rightEntries()
+// previewColumn is display-only: no cursor, no focus marker.
+func (w *workspace) previewColumn() column {
+	entries := w.previewEntries()
 	var rows []string
 	if len(entries) == 0 {
-		switch {
-		case w.readErr[w.browsePath] != nil:
+		if w.readErr[w.browsePath] != nil {
 			rows = []string{"（無法讀取此目錄）"}
-		case len(w.rightQuery) > 0:
-			rows = []string{"（篩選無結果）"}
-		default:
+		} else {
 			rows = []string{"（沒有子資料夾）"}
 		}
 	}
 	for _, e := range entries {
 		rows = append(rows, sanitizeDisplay(e))
 	}
-	title := "目錄"
-	if w.rightFilt {
-		title += " 輸入篩選 /" + sanitizeDisplay(string(w.rightQuery))
-	} else if len(w.rightQuery) > 0 {
-		title += " /" + sanitizeDisplay(string(w.rightQuery)) + "（篩選）"
-	}
-	return column{title: title, rows: rows, cursor: w.rightCur, focus: w.focus == paneRight}
+	return column{title: "目錄預覽", rows: rows, cursor: -1}
 }
 
 func renderColumns(cols []column, widths []int, rows int, color bool) []string {
@@ -904,17 +641,13 @@ func renderColumns(cols []column, widths []int, rows int, color bool) []string {
 	return lines
 }
 
+// currentTarget is the a/g/Enter target: the tree cursor, only while
+// the tree has focus.
 func (w *workspace) currentTarget() (string, bool) {
-	switch w.focus {
-	case paneTree:
-		if w.browsePath == "" {
-			return "", false
-		}
-		return w.browsePath, true
-	case paneRight:
-		return w.rightTarget()
+	if w.focus != paneTree || w.browsePath == "" {
+		return "", false
 	}
-	return "", false
+	return w.browsePath, true
 }
 
 // windowAroundCursor fits left+"▏"+right into avail display cells,
@@ -979,26 +712,19 @@ func (w *workspace) render(width, height int) string {
 		left := width * 22 / 100
 		tree := width * 30 / 100
 		right := width - left - tree - 2
-		cols = []column{w.leftColumn(), w.treeColumn(), w.rightColumn()}
+		cols = []column{w.leftColumn(), w.treeColumn(), w.previewColumn()}
 		widths = []int{left, tree, right}
 	case width >= 60:
+		// Preview hidden; left + tree only.
 		left := 22
-		main := width - left - 1
-		mainCol := w.rightColumn()
-		if w.lastMain == paneTree {
-			mainCol = w.treeColumn()
-		}
-		cols = []column{w.leftColumn(), mainCol}
-		widths = []int{left, main}
+		cols = []column{w.leftColumn(), w.treeColumn()}
+		widths = []int{left, width - left - 1}
 	default:
 		var col column
-		switch w.focus {
-		case paneLeft:
+		if w.focus == paneLeft {
 			col = w.leftColumn()
-		case paneTree:
+		} else {
 			col = w.treeColumn()
-		default:
-			col = w.rightColumn()
 		}
 		cols = []column{col}
 		widths = []int{width}
@@ -1035,14 +761,8 @@ func (w *workspace) render(width, height int) string {
 		lines = append(lines, "←→ 移動游標  Home/End 首尾  Delete 刪字  Enter 確認登記  Esc 取消")
 	case w.focus == paneLeft:
 		lines = append(lines, "打字篩選  Enter 跳轉  → 瀏覽此專案  Tab 切欄  Esc 取消")
-	case w.focus == paneTree:
-		lines = append(lines, "↑↓ 移動  → 展開  ← 收合  Enter 到目錄  a 登記  g 跳轉  Tab 切欄  Esc 取消")
 	default:
-		if w.rightFilt {
-			lines = append(lines, "輸入篩選  Enter 完成  Esc 取消")
-		} else {
-			lines = append(lines, "↑↓ 選擇  Enter 進入  Backspace 上一層  a 登記  g 跳轉  / 篩選  Tab 切欄  Esc 取消")
-		}
+		lines = append(lines, "↑↓ 移動  → 展開  ← 收合  Backspace 上一層  Enter/g 跳轉  a 登記  Tab 切欄  Esc 取消")
 	}
 	for i := range lines {
 		if !strings.Contains(lines[i], "\x1b[7m") {
