@@ -9,7 +9,7 @@ import (
 	"time"
 )
 
-var version = "0.3.1-dev"
+var version = "0.3.1"
 
 func main() {
 	var (
